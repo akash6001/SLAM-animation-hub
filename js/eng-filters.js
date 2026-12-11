@@ -190,7 +190,7 @@ H.eng('gridloc', {
 H.eng('pf', {
   sim: true, P: { cols: 8, rows: 5, braid: 0.3, n: 1500, beams: 12, sig: 0.3, an: 1, neff: 0.5, kld: false, nmin: 100, nmax: 4000, eps: 0.05, inject: false, aslow: 0.002, afast: 0.12, every: 3, mode: 'mcl', kid: 0, rmin: 0 },
   init(e) {
-    const p = e.p, cap = max(p.nmax, p.n, 100); e.X = new Float64Array(cap); e.Y = new Float64Array(cap); e.T = new Float64Array(cap); e.W = new Float64Array(cap);
+    const p = e.p, cap = max(p.nmax, p.n, 100); e.X = new Float64Array(cap); e.Y = new Float64Array(cap); e.T = new Float64Array(cap); e.W = new Float64Array(cap); e.D = new Uint8Array(cap); e.dead = 0; e.scat = 0;
     e.N = p.kld ? p.nmax : p.n; for (let i = 0; i < e.N; i++) this.rand(e, i); e.W.fill(1 / e.N, 0, e.N);
     e.err = H.err(); e.ns = H.series(); e.inj = 0; e.ws = 0; e.wf = 0; e.ms = 0; e.neff = 1; e.scan = null; e.injS = H.series(); e.res = 0; e.kt = -1; e.recs = []; e.nk = 0;
   },
@@ -201,14 +201,19 @@ H.eng('pf', {
     const u = e.sim.step(), k = 0.02 * p.an, A = [k, k * 0.2, k * 0.4, k * 1.2], o = e.sim.odo(u, A);
     for (let i = 0; i < e.N; i++) {
       const v = o.v + r.n(sqrt(A[0] * o.v * o.v + A[1] * o.w * o.w) * 1.5 + 0.004), w = o.w + r.n(sqrt(A[2] * o.v * o.v + A[3] * o.w * o.w) * 1.5 + 0.01), h = e.T[i] + w * o.dt / 2;
-      e.X[i] += v * o.dt * cos(h); e.Y[i] += v * o.dt * sin(h); e.T[i] = H.wrap(e.T[i] + w * o.dt);
+      const dx = v * o.dt * cos(h), dy = v * o.dt * sin(h), L2 = hypot(dx, dy);
+      // map-aware motion: a particle that would pass through a wall or leave the map is impossible, so it is marked dead
+      if (!e.D[i] && (!e.w.inside(e.X[i] + dx, e.Y[i] + dy) || (L2 > 1e-6 && e.w.ray(e.X[i], e.Y[i], atan2(dy, dx), L2).d <= L2))) e.D[i] = 1;
+      e.X[i] += dx; e.Y[i] += dy; e.T[i] = H.wrap(e.T[i] + w * o.dt);
     }
+    let nd = 0; for (let i = 0; i < e.N; i++) nd += e.D[i]; e.dead = nd / e.N;
+    if (nd === e.N) { for (let i = 0; i < e.N; i++) this.rand(e, i); e.D.fill(0); e.W.fill(1 / e.N, 0, e.N); e.scat++; }
     if (e.t % p.every) { this.est(e); return; }
     const t0 = performance.now(), sc = e.scan = e.sim.scan(e.sim.p, p.beams, H.TAU, 3.5, 0.03, 0.02), w = e.w, s2 = 2 * p.sig * p.sig;
     let mx = -Infinity; const lw = new Float64Array(e.N); let nb = 0; for (let q = 0; q < sc.z.length; q++) if (sc.z[q] < 3.5) nb++;
     for (let i = 0; i < e.N; i++) {
       const x = e.X[i], y = e.Y[i], th = e.T[i]; let s = 0;
-      if (!w.inside(x, y)) s = -50 * nb; else for (let q = 0; q < sc.z.length; q++) { const z = sc.z[q]; if (!(z < 3.5)) continue; const a = th + sc.a[q], ex = x + z * cos(a), ey = y + z * sin(a), d = w.inside(ex, ey) ? w.dist(ex, ey) : 0.5; s += log(0.92 * exp(-d * d / s2) + 0.08); }
+      if (e.D[i] || !w.inside(x, y)) s = -50 * nb; else for (let q = 0; q < sc.z.length; q++) { const z = sc.z[q]; if (!(z < 3.5)) continue; const a = th + sc.a[q], ex = x + z * cos(a), ey = y + z * sin(a), d = w.inside(ex, ey) ? w.dist(ex, ey) : 0.5; s += log(0.92 * exp(-d * d / s2) + 0.08); }
       lw[i] = s; if (s > mx) mx = s;
     }
     let avg = 0, tot = 0; for (let i = 0; i < e.N; i++) { avg += exp(lw[i] / max(nb, 1)); e.W[i] *= exp(lw[i] - mx); tot += e.W[i]; }
@@ -216,7 +221,7 @@ H.eng('pf', {
     if (!e.ws) { e.ws = avg; e.wf = avg; } e.ws += p.aslow * (avg - e.ws); e.wf += p.afast * (avg - e.wf);
     let s2w = 0; for (let i = 0; i < e.N; i++) s2w += e.W[i] * e.W[i]; e.neff = 1 / s2w / e.N;
     const injP = p.inject ? max(p.rmin || 0, 1 - e.wf / e.ws) : 0; e.injS.push(injP * 100);
-    if (e.neff < p.neff || p.kld || injP > 0.01) this.resample(e, injP);
+    if (e.neff < p.neff || p.kld || injP > 0.01 || e.dead > 0.02) this.resample(e, injP);
     e.ms = 0.8 * e.ms + 0.2 * (performance.now() - t0); this.est(e);
   },
   resample(e, injP) {
@@ -229,7 +234,7 @@ H.eng('pf', {
       if (p.kld) { const key = floor(e.X[n] / 0.25) + ',' + floor(e.Y[n] / 0.25) + ',' + floor((e.T[n] + PI) / (10 * D)); if (!bins.has(key)) { bins.add(key); k2 = bins.size; if (k2 > 1) { const a = 2 / (9 * (k2 - 1)), zq = 2.326; target = max(p.nmin, Math.ceil((k2 - 1) / (2 * p.eps) * (1 - a + sqrt(a) * zq) ** 3)); } } }
       n++;
     }
-    e.N = max(n, 10); e.W.fill(1 / e.N, 0, e.N); e.inj = inj; e.res++;
+    e.N = max(n, 10); e.W.fill(1 / e.N, 0, e.N); e.D.fill(0); e.inj = inj; e.res++;
   },
   est(e) {
     let x = 0, y = 0, cx = 0, cy = 0; for (let i = 0; i < e.N; i++) { const w = e.W[i]; x += w * e.X[i]; y += w * e.Y[i]; cx += w * cos(e.T[i]); cy += w * sin(e.T[i]); }
@@ -250,7 +255,7 @@ H.eng('pf', {
     else H.plot(g, rr[1], [{ d: e.ns.d, c: 'blue' }], { title: 'Particle count', lo: 0 });
   },
   stats(e) { const o = [['Particles', e.N.toLocaleString()], ['Effective N', (e.neff * 100).toFixed(0) + '%'], ['Mean error', ((e.err.e.d.at(-1) ?? 0) * 100).toFixed(0) + ' cm'], ['Cloud spread', ((e.spread || 0) * 100).toFixed(0) + ' cm']]; if (e.p.kid > 0 || e.nk) o.push(['Kidnaps / recovered', `${e.nk} / ${e.recs.length}${e.recs.length ? ' (avg ' + H.mean(e.recs).toFixed(1) + ' s)' : ''}`]); else o.push(['Update time', e.ms.toFixed(1) + ' ms']); return o; },
-  act: [['Kidnap the robot', (e) => H.E.pf.kidnap(e)], ['Scatter particles', (e) => { for (let i = 0; i < e.N; i++) H.E.pf.rand(e, i); e.W.fill(1 / e.N, 0, e.N); }]],
+  act: [['Kidnap the robot', (e) => H.E.pf.kidnap(e)], ['Scatter particles', (e) => { for (let i = 0; i < e.N; i++) H.E.pf.rand(e, i); e.D.fill(0); e.W.fill(1 / e.N, 0, e.N); }]],
   leg: [['acc', 'Particles (pose hypotheses)', 's'], ['ink', 'True robot'], ['blue', 'LiDAR beams']],
 });
 
