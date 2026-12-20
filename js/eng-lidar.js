@@ -190,11 +190,12 @@ H.eng('lio', {
   sim: true, P: { cols: 7, rows: 6, braid: 0.4, beams: 120, maxR: 4, sd: 0.015, speed: 0.6, deskew: true, wmax: 1.2, vs: 0.1, cap: 6, its: 4, bg: 2, an: 1, thr0: 0.5, tmin: 0.25, adapt: true, ce: 0.04, ew: 1, s2m: true, mode: 'fastlio' },
   init(e) {
     const p = e.p, s = e.sim.p; e.sim.wmax = p.wmax; e.est = { ...s }; e.vel = [0, 0]; e.bg = 0; e.P = L.eye(6, 1e-6); e.P[5][5] = (3 * D) ** 2; e.map = new VMap(p.vs, p.cap); e.path = []; e.err = H.err(); e.ms = 0; e.bgS = H.series(); e.thrS = H.series(); e.feat = null;
-    e.prevU = { v: 0, w: 0, dt: 0.1 }; e.trueBg = p.bg * D * (e.r() < 0.5 ? -1 : 1); e.dlast = { x: 0, y: 0, th: 0 }; e.sig = []; e.prevScan = null; e.lastV = 0;
+    e.prevU = { v: 0, w: 0, dt: 0.1 }; e.trueBg = p.bg * D * (e.r() < 0.5 ? -1 : 1); e.dlast = { x: 0, y: 0, th: 0 }; e.sig = []; e.prevScan = null; e.lastV = 0; e.prevV = [0, 0];
     const sw = sweep(e, s, { v: 0, w: 0, dt: 0.1 }, p.beams, p.maxR, p.sd); for (const q of sw.pts) { const w = tfP(e.est, q); e.map.add(w[0], w[1]); } e.prevScan = sw.pts; e.raw = null; e.cur = null; e.prevF = null; e.emap = null;
   },
-  imu(e, u) { // gyro with bias and noise, accelerometer in the body frame (tangential and centripetal)
-    const p = e.p, r = e.r, ng = 0.4 * D * p.an, na = 0.05 * p.an; return { w: u.w + e.trueBg + r.n(ng), a: [(u.v - e.lastV) / u.dt + r.n(na), u.v * u.w + r.n(na)] };
+  imu(e, u) { // gyro with bias and noise; accelerometer = the world acceleration that turns last step's velocity into this one, in the body frame at the start of the step
+    const p = e.p, r = e.r, ng = 0.4 * D * p.an, na = 0.05 * p.an, s0 = e.s0, s1 = e.sim.p, ax = ((s1.x - s0.x) / u.dt - e.prevV[0]) / u.dt, ay = ((s1.y - s0.y) / u.dt - e.prevV[1]) / u.dt, c = cos(s0.th), sn = sin(s0.th);
+    return { w: u.w + e.trueBg + r.n(ng), a: [c * ax + sn * ay + r.n(na), -sn * ax + c * ay + r.n(na)] };
   },
   // nearest-neighbour residuals against the local map: point-to-line (n.q) or point-to-point
   corr(e, pts, T, kind, dmax) {
@@ -218,8 +219,9 @@ H.eng('lio', {
   step(e) {
     const p = e.p, s0 = { ...e.sim.p }, u = e.sim.step(), t0 = performance.now();
     const sw = sweep(e, s0, u, p.beams, p.maxR, p.sd); e.raw = sw.pts;
+    e.s0 = s0;
     if (p.mode === 'fastlio') this.fastlio(e, sw, u); else if (p.mode === 'kiss') this.kiss(e, sw); else if (p.mode === 'loam') this.loam(e, sw); else this.lo(e, sw);
-    e.lastV = u.v; e.ms = 0.8 * e.ms + 0.2 * (performance.now() - t0);
+    e.lastV = u.v; e.prevV = [(e.sim.p.x - s0.x) / u.dt, (e.sim.p.y - s0.y) / u.dt]; e.ms = 0.8 * e.ms + 0.2 * (performance.now() - t0);
     if (e.t % 3 === 0) { e.path.push({ x: e.est.x, y: e.est.y }); if (e.path.length > 1500) e.path.shift(); }
     e.err.push(hypot(e.est.x - e.sim.p.x, e.est.y - e.sim.p.y), abs(H.wrap(e.est.th - e.sim.p.th)) / D);
   },

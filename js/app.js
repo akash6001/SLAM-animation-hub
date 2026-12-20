@@ -105,7 +105,7 @@ class Host {
       const d = defs.find(x => x.k === inp.dataset.k);
       const upd = () => {
         let v = d.t === 'chk' ? inp.checked : d.t === 'sel' ? (isNaN(+inp.value) || inp.value === '' ? inp.value : +inp.value) : frS(d, inp.value);
-        if (d.log) v = +H.fmt(v); this.p[d.k] = v; const o = inp.parentElement.querySelector('output'); if (o) o.textContent = fmt(d, v);
+        if (d.log) v = (d.int || d.st === 1) ? Math.round(v) : +H.fmt(v); /* counts (particles, words, ticks) stay whole numbers */ this.p[d.k] = v; const o = inp.parentElement.querySelector('output'); if (o) o.textContent = fmt(d, v);
         if (d.r || WORLD_KEYS.includes(d.k)) { clearTimeout(tmr); tmr = setTimeout(() => this.reset(), 220); } else if (this.eng.set) this.eng.set(this.e, d.k, v);
       };
       inp.addEventListener('input', upd); inp.addEventListener('change', upd);
