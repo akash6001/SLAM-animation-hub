@@ -302,7 +302,7 @@ H.eng('mapmatch', {
 H.eng('deadreck', {
   sim: true, P: { cols: 7, rows: 5, braid: 0.4, mode: 'wheel', tpr: 512, er: 0.5, eb: 1, slip: 0.5, ab: 0.01, gb: 0.02, vrw: 0.002, arw: 0.01, tilt: true, zupt: false, speed: 0.6 },
   init(e) {
-    const s = e.sim.p; e.est = { ...s }; e.P = L.z(3); e.err = H.err(); e.lt = []; e.le = []; e.path = [{ ...s }]; e.dist = 0; e.vel = [0, 0]; e.tl = 0; e.vp = 0; e.ba = [0, 0]; e.lastZ = 0; e.zc = 0; e.acc = [0, 0]; e.tiltE = 0; e.prev = { v: 0, w: 0 };
+    const s = e.sim.p; e.est = { ...s }; e.P = L.z(3); e.err = H.err(); e.lt = []; e.le = []; e.path = [{ ...s }]; e.dist = 0; e.vel = [0, 0]; e.tl = 0; e.vp = 0; e.ba = [0, 0]; e.lastZ = 0; e.zc = 0; e.acc = [0, 0]; e.tiltE = 0; e.prevP = { ...s }; e.prevV = [0, 0];
     e.r0 = 0.05; e.b0 = 0.3; e.ticks = [0, 0]; e.tf = [0, 0]; e.sig = H.series();
   },
   step(e) {
@@ -319,9 +319,11 @@ H.eng('deadreck', {
       e.P = L.add(L.mul(L.mul(G, e.P), L.T(G)), L.mul(L.mul(V, [[kl, 0], [0, kr]]), L.T(V))); e.sig.push(2 * sqrt(max(0, e.P[0][0] + e.P[1][1])));
     } else {
       // strapdown INS at 100 Hz: integrate gyro to heading, rotate accelerometer to world, integrate twice
-      const n = 10, h = dt / n, ab = p.ab, gb = p.gb * D, g0 = 9.81, a_x = (u.v - e.prev.v) / dt, a_y = u.v * u.w; e.prev = { v: u.v, w: u.w };
+      // The simulator moves along a straight chord each step, so its world velocity is (p_k - p_{k-1})/dt. An ideal accelerometer
+      // measures the world acceleration that turns the previous velocity into this one, rotated into the body frame at each substep.
+      const n = 10, h = dt / n, ab = p.ab, gb = p.gb * D, g0 = 9.81, Vk = [(s.x - e.prevP.x) / dt, (s.y - e.prevP.y) / dt], aw = [(Vk[0] - e.prevV[0]) / dt, (Vk[1] - e.prevV[1]) / dt], th0 = e.prevP.th; e.prevP = { ...s }; e.prevV = Vk;
       for (let i = 0; i < n; i++) {
-        const wm = u.w + gb + r.n(p.arw * D / sqrt(h)), axm = a_x + ab + r.n(p.vrw / sqrt(h)) + (p.tilt ? g0 * sin(e.tiltE) : 0), aym = a_y + ab * 0.5 + r.n(p.vrw / sqrt(h));
+        const tt = th0 + u.w * (i + 0.5) * h, a_x = cos(tt) * aw[0] + sin(tt) * aw[1], a_y = -sin(tt) * aw[0] + cos(tt) * aw[1], wm = u.w + gb + r.n(p.arw * D / sqrt(h)), axm = a_x + ab + r.n(p.vrw / sqrt(h)) + (p.tilt ? g0 * sin(e.tiltE) : 0), aym = a_y + ab * 0.5 + r.n(p.vrw / sqrt(h));
         if (p.tilt) e.tiltE += gb * 0.5 * h; // an unobserved tilt error leaks gravity into the horizontal
         const th = e.est.th + wm * h / 2, ax = axm - e.ba[0], ay = aym - e.ba[1], wx = cos(th) * ax - sin(th) * ay, wy = sin(th) * ax + cos(th) * ay;
         e.est = { x: e.est.x + e.vel[0] * h + 0.5 * wx * h * h, y: e.est.y + e.vel[1] * h + 0.5 * wy * h * h, th: H.wrap(e.est.th + wm * h) }; e.vel = [e.vel[0] + wx * h, e.vel[1] + wy * h];

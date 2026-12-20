@@ -225,14 +225,28 @@ H.eng('pf', {
     e.ms = 0.8 * e.ms + 0.2 * (performance.now() - t0); this.est(e);
   },
   resample(e, injP) {
-    const p = e.p, r = e.r, N = e.N, cap = e.X.length, X = Float64Array.from(e.X.subarray(0, N)), Y = Float64Array.from(e.Y.subarray(0, N)), T = Float64Array.from(e.T.subarray(0, N)), W = Float64Array.from(e.W.subarray(0, N));
-    let target = p.kld ? cap : p.n; const bins = new Set(); let n = 0, rr = r() / N, c = W[0], i = 0, k2 = 0, inj = 0;
-    const step = 1 / N; let u = rr;
-    while (n < target && n < cap) {
-      if (injP > 0 && r() < injP) { this.rand(e, n); inj++; }
-      else { while (u > c && i < N - 1) { i++; c += W[i]; } e.X[n] = X[i]; e.Y[n] = Y[i]; e.T[n] = T[i]; u += step; if (u > 1) { u -= 1; i = 0; c = W[0]; } }
-      if (p.kld) { const key = floor(e.X[n] / 0.25) + ',' + floor(e.Y[n] / 0.25) + ',' + floor((e.T[n] + PI) / (10 * D)); if (!bins.has(key)) { bins.add(key); k2 = bins.size; if (k2 > 1) { const a = 2 / (9 * (k2 - 1)), zq = 2.326; target = max(p.nmin, Math.ceil((k2 - 1) / (2 * p.eps) * (1 - a + sqrt(a) * zq) ** 3)); } } }
-      n++;
+    // Fixed N: decide how many slots get random particles first (Binomial(target, injP)), then run the low-variance wheel
+    // with step 1/M over the remaining M slots, so the whole weight distribution is covered.
+    // KLD: the final count is unknown in advance, so particles are drawn independently from the cumulative weights (Fox 2003).
+    const p = e.p, r = e.r, N = e.N, cap = e.X.length, X = Float64Array.from(e.X.subarray(0, N)), Y = Float64Array.from(e.Y.subarray(0, N)), T = Float64Array.from(e.T.subarray(0, N));
+    const C = new Float64Array(N); let acc = 0; for (let j = 0; j < N; j++) { acc += e.W[j]; C[j] = acc; } if (!(acc > 0)) { for (let j = 0; j < N; j++) C[j] = (j + 1) / N; acc = 1; }
+    const pick = u => { let lo = 0, hi = N - 1; u *= acc; while (lo < hi) { const mid = (lo + hi) >> 1; if (C[mid] < u) lo = mid + 1; else hi = mid; } return lo; };
+    const put = (n, i) => { e.X[n] = X[i]; e.Y[n] = Y[i]; e.T[n] = T[i]; };
+    let n = 0, inj = 0;
+    if (p.kld) {
+      const bins = new Set(); let target = cap;
+      while (n < target && n < cap) {
+        if (injP > 0 && r() < injP) { this.rand(e, n); inj++; } else put(n, pick(r()));
+        const key = floor(e.X[n] / 0.25) + ',' + floor(e.Y[n] / 0.25) + ',' + floor((e.T[n] + PI) / (10 * D));
+        if (!bins.has(key)) { bins.add(key); const k2 = bins.size; if (k2 > 1) { const a = 2 / (9 * (k2 - 1)), zq = 2.326; target = max(p.nmin, Math.ceil((k2 - 1) / (2 * p.eps) * (1 - a + sqrt(a) * zq) ** 3)); } }
+        n++;
+      }
+    } else {
+      const target = min(cap, max(10, Math.round(p.n)));
+      if (injP > 0) for (let j = 0; j < target; j++) if (r() < injP) inj++;
+      const M = target - inj, step = 1 / max(M, 1); let u = r() * step, i = 0;
+      for (; n < M; n++, u += step) { while (C[i] < u * acc && i < N - 1) i++; put(n, i); }
+      for (; n < target; n++) this.rand(e, n);
     }
     e.N = max(n, 10); e.W.fill(1 / e.N, 0, e.N); e.D.fill(0); e.inj = inj; e.res++;
   },
@@ -393,17 +407,18 @@ H.eng('mht', {
     if (det) {
       for (const h of e.hs) {
         for (const d of e.doors) { const nu = this.rd(d, h.m, Lc), S = h.s2 + sr * sr; if (nu * nu / S > 9) continue; const K = h.s2 / S; out.push({ m: (h.m + K * nu + Lc) % Lc, s2: (1 - K) * h.s2, w: h.w * p.pd * H.gpdf(nu, 0, sqrt(S)), id: e.id++, tr: h.tr.slice(-150), par: h.id }); }
-        out.push({ ...h, w: h.w * p.pf * 0.15, tr: h.tr.slice(-150) });
+        out.push({ ...h, w: h.w * max(p.pf, 1e-3) * 0.15, tr: h.tr.slice(-150) }); // clutter branch, floored so a 0 false-alarm rate cannot zero every weight
       }
-      e.hs = out.length ? out : e.hs;
+      // if no branch keeps any weight (nothing gated and no clutter mass), treat the detection as clutter and keep the old hypotheses
+      const wo = out.reduce((q, h) => q + h.w, 0); if (out.length && wo > 0 && isFinite(wo)) e.hs = out;
     } else {
       for (const h of e.hs) { let pa = 0; const s = sqrt(h.s2 + 0.01); for (const d of e.doors) { const z = this.rd(d, h.m, Lc); pa += 0.5 * (erf((z + 0.3) / (s * Math.SQRT2)) - erf((z - 0.3) / (s * Math.SQRT2))); } h.w *= max(0.02, 1 - p.pd * 0.35 * min(1, pa)); }
     }
     let tot = e.hs.reduce((a, h) => a + h.w, 0) || 1; e.hs.forEach(h => h.w /= tot);
     // merge close hypotheses (moment matching), prune, cap
     e.hs.sort((a, b) => b.w - a.w); const mg = [];
-    for (const h of e.hs) { const o = mg.find(q => abs(this.rd(q.m, h.m, Lc)) < p.merge); if (o) { const W = o.w + h.w, dm = this.rd(h.m, o.m, Lc), m = o.m + dm * h.w / W; o.s2 = (o.w * (o.s2 + (m - o.m) ** 2) + h.w * (h.s2 + (o.m + dm - m) ** 2)) / W; o.m = (m + Lc) % Lc; o.w = W; } else mg.push(h); }
-    e.hs = mg.filter((h, i) => i === 0 || h.w > p.prune).slice(0, p.kmax); tot = e.hs.reduce((a, h) => a + h.w, 0); e.hs.forEach(h => { h.w /= tot; h.tr.push([e.t, h.m]); if (h.tr.length > 200) h.tr.shift(); });
+    for (const h of e.hs) { const o = mg.find(q => abs(this.rd(q.m, h.m, Lc)) < p.merge); if (o && o.w + h.w > 0) { const W = o.w + h.w, dm = this.rd(h.m, o.m, Lc), m = o.m + dm * h.w / W; o.s2 = (o.w * (o.s2 + (m - o.m) ** 2) + h.w * (h.s2 + (o.m + dm - m) ** 2)) / W; o.m = (m + Lc) % Lc; o.w = W; } else mg.push(h); }
+    e.hs = mg.filter((h, i) => i === 0 || h.w > p.prune).slice(0, p.kmax); tot = e.hs.reduce((a, h) => a + h.w, 0); const uni = !(tot > 0); e.hs.forEach(h => { h.w = uni ? 1 / e.hs.length : h.w / tot; h.tr.push([e.t, h.m]); if (h.tr.length > 200) h.tr.shift(); });
     const b = e.hs[0]; e.err.push(abs(this.rd(b.m, e.x, Lc))); e.cnt.push(e.hs.length); e.hist.push([e.t, e.x]); if (e.hist.length > 200) e.hist.shift();
   },
   draw(e, g) {
