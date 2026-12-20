@@ -6,7 +6,7 @@ const L = H.L, D = PI / 180, TAU = H.TAU;
 
 /* ---------- sparse pose-graph solver (analytic Jacobians, block-Jacobi PCG) ---------- */
 class PG {
-  constructor() { this.p = []; this.e = []; this.fix = new Set([0]); this.lam = 0; this.it = 0; this.cg = 400; }
+  constructor() { this.p = []; this.e = []; this.fix = new Set([0]); this.lam = 0; this.it = 0; this.cg = 0; } // cg = 0: iteration cap grows with the graph (a long chain needs about n CG steps)
   add(p) { this.p.push({ x: p.x, y: p.y, th: p.th }); return this.p.length - 1; }
   edge(i, j, z, w = [10, 10, 20], o = {}) { const e = Object.assign({ i, j, z: { x: z.x, y: z.y, th: z.th }, w, rob: null, lc: false, out: false, wr: 1 }, o); this.e.push(e); return e; }
   res(e) { const a = this.p[e.i], b = this.p[e.j], c = cos(a.th), s = sin(a.th), dx = b.x - a.x, dy = b.y - a.y; return [(c * dx + s * dy - e.z.x) * e.w[0], (-s * dx + c * dy - e.z.y) * e.w[1], H.wrap(b.th - a.th - e.z.th) * e.w[2]]; }
@@ -34,7 +34,7 @@ class PG {
     const pre = (r, z) => { for (let i = 0; i < n; i++) for (let u = 0; u < 3; u++) { let s2 = 0; for (let v = 0; v < 3; v++) s2 += Mi[i * 9 + u * 3 + v] * r[i * 3 + v]; z[i * 3 + u] = s2; } };
     const x = new Float64Array(N3), r = new Float64Array(N3), z = new Float64Array(N3), p = new Float64Array(N3), Ap = new Float64Array(N3);
     for (let k = 0; k < N3; k++) r[k] = -b[k]; pre(r, z); p.set(z); let rz = 0, r0 = 0; for (let k = 0; k < N3; k++) { rz += r[k] * z[k]; r0 += r[k] * r[k]; }
-    const mx = maxCg || min(2 * N3, this.cg);
+    const mx = maxCg || min(2 * N3, this.cg || max(400, N3));
     for (let it = 0; it < mx; it++) {
       mv(p, Ap); let pAp = 0; for (let k = 0; k < N3; k++) pAp += p[k] * Ap[k]; if (pAp <= 0) break; const al = rz / pAp; let rr = 0;
       for (let k = 0; k < N3; k++) { x[k] += al * p[k]; r[k] -= al * Ap[k]; rr += r[k] * r[k]; } if (rr < 1e-12 * max(r0, 1e-12)) break;
@@ -313,7 +313,7 @@ H.eng('posegraph', {
     const g = e.g, before = g.p.map(q => ({ ...q })); let lo = j - 1; for (const ed of g.e) if (ed.j === j && ed.lc) lo = min(lo, ed.i);
     for (let k = 0; k < (newLc ? 4 : 1); k++) g.step(newLc ? 1e-4 : 0);
     e.re = new Set(); for (let a = lo; a <= j; a++) e.re.add(a); e.hi = new Set(); g.p.forEach((q, i) => { if (hypot(q.x - before[i].x, q.y - before[i].y) > e.p.thr) e.hi.add(i); });
-    e.touch.push(e.re.size + e.hi.size); e.batch.push(g.p.length); e.chi.push(g.chi2()); this.ate(e);
+    e.touch.push(new Set([...e.re, ...e.hi]).size); // variables touched: the union of relinearised and re-eliminated ones e.batch.push(g.p.length); e.chi.push(g.chi2()); this.ate(e);
   },
   ate(e) { let s = 0; e.g.p.forEach((q, i) => { s += (q.x - e.truth[i].x) ** 2 + (q.y - e.truth[i].y) ** 2; }); e.ate.push(sqrt(s / e.g.p.length)); },
   step(e) {
@@ -351,7 +351,7 @@ H.eng('ba2d', {
     e.pv = e.pts.map(q => ns.add([q.x + r.n(0.35 * p.init), q.y + r.n(0.35 * p.init)]));
     const f = p.f, W = p.W;
     e.cams.forEach((c2, ci) => e.pts.forEach((q, pi) => { const [cx, cy] = H.itf(c2, q.x, q.y); if (cx < 0.2) return; let u = f * cy / cx + W / 2; if (u < 0 || u >= W) return; let out = false; if (r() < p.out) { u = r() * W; out = true; } u += r.n(p.px); e.obs.push({ ci, pi, u, out });
-      ns.fac([e.cv[ci], e.pv[pi]], xs => { const c3 = xs[0], P = xs[1], dx = P[0] - c3[0], dy = P[1] - c3[1], cc = cos(c3[2]), ss = sin(c3[2]), X = cc * dx + ss * dy, Y = -ss * dx + cc * dy; return [f * Y / max(X, 0.05) + W / 2 - u]; }, 1, p.kern === 'none' ? null : { t: p.kern, k: 1.5 }); }));
+      ns.fac([e.cv[ci], e.pv[pi]], xs => { const c3 = xs[0], P = xs[1], dx = P[0] - c3[0], dy = P[1] - c3[1], cc = cos(c3[2]), ss = sin(c3[2]), X = cc * dx + ss * dy, Y = -ss * dx + cc * dy; return [f * Y / max(X, 0.05) + W / 2 - u]; }, 1, p.kern === 'none' ? null : { t: p.kern, k: (p.kern === 'huber' ? 1.345 : 2.385) * p.px }); })); // kernel width scales with the pixel noise (the usual 95%-efficiency constants), so inliers stay inliers at any noise level
     e.rms.push(this.rms(e));
   },
   rms(e) { let s = 0, n = 0; e.ns.f.forEach((f, k) => { if (e.obs[k].out) return; const r = f.res(f.vars.map(i => e.ns.v[i].x)); s += r[0] * r[0]; n++; }); e.perr = H.mean(e.pts.map((q, i) => { const x = e.ns.v[e.pv[i]].x; return hypot(x[0] - q.x, x[1] - q.y); })); return sqrt(s / max(n, 1)); },
@@ -413,6 +413,7 @@ H.eng('factorgraph', {
 const desc = pts => { const h = new Float64Array(10); for (const q of pts) { const d = hypot(q[0], q[1]); h[min(9, floor(d / 0.4))]++; } const s = h.reduce((a, b) => a + b, 0) || 1; return h.map(x => x / s); };
 const dsim = (a, b) => { let s = 0; for (let i = 0; i < a.length; i++) s += min(a[i], b[i]); return s; };
 H.desc = desc; H.dsim = dsim;
+const MAXN = 1000;
 H.eng('lidarslam', {
   sim: true, P: { cols: 7, rows: 6, braid: 0.4, an: 1.5, beams: 120, maxR: 3.5, res: 0.05, kd: 0.35, win: 0.2, lcr: 1.5, lcs: 0.55, sub: 10, wm: 30, stm: 6, life: 3, mode: 'karto' },
   init(e) {
@@ -437,7 +438,7 @@ H.eng('lidarslam', {
     const n = { id, pts, d: desc(pts), truth: { ...e.sim.p }, mem: 'stm', gone: false, sm: floor(id / p.sub), t: e.t }; e.N.push(n);
     g.edge(last.id, id, H.rel(g.p[last.id], pose), [1 / 0.04, 1 / 0.04, 1 / (1.5 * D)]);
     // memory management (RTAB-Map)
-    if (p.mode === 'rtab') { e.N.forEach((q, i) => { if (q.mem === 'stm' && i < e.N.length - p.stm) q.mem = 'wm'; }); const wm = e.N.filter(q => q.mem === 'wm'); while (wm.length > p.wm) { const o2 = wm.shift(); o2.mem = 'ltm'; e.ltm++; } }
+    if (p.mode === 'rtab') { e.N.forEach((q, i) => { if (q.mem === 'stm' && i < e.N.length - p.stm) q.mem = 'wm'; }); const wm = e.N.filter(q => q.mem === 'wm').sort((a, b) => (a.acc ?? a.t) - (b.acc ?? b.t)); while (wm.length > p.wm) { const o2 = wm.shift(); o2.mem = 'ltm'; e.ltm++; } } // evict the least recently used node, so retrieved nodes stay in working memory
     // lifelong pruning (SLAM Toolbox): drop old scans in places that are already densely covered
     if (p.mode === 'toolbox') { const near = e.N.filter(q => !q.gone && q !== n && hypot(g.p[q.id].x - pose.x, g.p[q.id].y - pose.y) < 0.35); if (near.length > p.life) { near.sort((a, b) => a.t - b.t); near[0].gone = true; e.pruned++; } }
     // loop closure
@@ -449,11 +450,13 @@ H.eng('lidarslam', {
       const G2 = H.lookup(refPts, p.res * 1.4, 1), m2 = H.match(G2, pts, pose, 0.6, 18 * D, p.res * 1.4); e.lcTry++;
       if (m2.s > p.lcs) {
         g.edge(c0.id, id, H.rel(g.p[c0.id], { x: m2.x, y: m2.y, th: m2.th }), [1 / 0.05, 1 / 0.05, 1 / (2 * D)], { lc: true, rob: 'cauchy', k: 1.5 }); e.lc++; e.flash = 30; e.lastLc = id;
-        g.solve(4);
-        if (p.mode === 'rtab') { for (const q of e.N) if (q.mem === 'ltm' && abs(q.id - c0.id) < 6) { q.mem = 'wm'; e.ret++; } }
+        g.solve(4); e.flashTxt = null;
+        if (p.mode === 'rtab') { c0.acc = e.t; for (const q of e.N) if (q.mem === 'ltm' && abs(q.id - c0.id) < 6) { q.mem = 'wm'; q.acc = e.t; e.ret++; } }
       }
     }
     e.err.push(hypot(pose.x - e.sim.p.x, pose.y - e.sim.p.y)); e.ms = 0.8 * e.ms + 0.2 * (performance.now() - t0);
+    // keep a long run responsive: past MAXN scans the graph, matching and drawing get slow, so start a fresh map from here
+    if (e.N.length >= MAXN) { const rs = (e.restarts || 0) + 1; this.init(e); e.restarts = rs; e.flash = 60; e.flashTxt = `The map reached ${MAXN} scans, so a new map was started`; }
   },
   draw(e, g) {
     const { m, s } = H.lay(g, 0.28), w = e.w, v = e.v = H.view(m, -0.4, -0.4, w.w + 0.4, w.h + 0.4), c = g.ctx, G = e.g, p = e.p;
@@ -463,7 +466,7 @@ H.eng('lidarslam', {
     for (const ed of G.e) if (ed.lc) { const a = G.p[ed.i], b = G.p[ed.j]; c.strokeStyle = g.c.a('teal', 0.4 + 0.6 * ed.wr); c.lineWidth = 1.6; c.beginPath(); c.moveTo(v.X(a.x), v.Y(a.y)); c.lineTo(v.X(b.x), v.Y(b.y)); c.stroke(); }
     H.dPath(g, v, G.p, g.c.acc, 1.5); c.fillStyle = g.c.acc; for (const n of e.N) { if (n.gone) continue; const q = G.p[n.id]; c.fillRect(v.X(q.x) - 1.8, v.Y(q.y) - 1.8, 3.6, 3.6); }
     if (p.mode === 'toolbox') { c.strokeStyle = g.c.a('red', 0.6); for (const n of e.N) if (n.gone) { const q = G.p[n.id]; c.beginPath(); c.moveTo(v.X(q.x) - 3, v.Y(q.y) - 3); c.lineTo(v.X(q.x) + 3, v.Y(q.y) + 3); c.stroke(); } }
-    H.dRobot(g, v, e.sim.p, g.c.ink, 0.13); if (e.flash) H.text(g, 'Loop closed: graph re-optimised', m.x + 12, m.y + 22, { col: g.c.teal, w: 600 });
+    H.dRobot(g, v, e.sim.p, g.c.ink, 0.13); if (e.flash) H.text(g, e.flashTxt || 'Loop closed: graph re-optimised', m.x + 12, m.y + 22, { col: g.c.teal, w: 600 });
     const rr = H.rows(s, 2);
     if (e.resp && e.resp.resp) { const nt = e.resp.nt * 2 + 1, R = e.resp.resp; let mx = 0; for (const x of R) mx = max(mx, x); H.heat(g, rr[0], nt, nt, (i, j) => (R[i * nt + j] || 0) / (mx || 1), { title: 'Scan-match response' }); }
     H.plot(g, rr[1], [{ d: e.err.e.d, c: 'acc' }], { title: 'Pose error at new nodes (m)', lo: 0 });

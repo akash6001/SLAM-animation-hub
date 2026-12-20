@@ -365,7 +365,7 @@ class Grid {
   constructor(w, h, res, x0 = 0, y0 = 0, init = 0) { this.res = res; this.nx = ceil(w / res); this.ny = ceil(h / res); this.x0 = x0; this.y0 = y0; this.d = new Float32Array(this.nx * this.ny).fill(init); this.ver = 0; }
   idx(x, y) { const i = floor((x - this.x0) / this.res), j = floor((y - this.y0) / this.res); return i < 0 || j < 0 || i >= this.nx || j >= this.ny ? -1 : j * this.nx + i; }
   at(x, y, def = 0) { const k = this.idx(x, y); return k < 0 ? def : this.d[k]; }
-  clone() { const g = Object.create(Grid.prototype); Object.assign(g, this); g.d = Float32Array.from(this.d); g._cv = null; return g; }
+  clone() { const g = Object.create(Grid.prototype); Object.assign(g, this); g.d = Float32Array.from(this.d); g._cv = null; g._st = null; return g; }
   // walk cells from (ax,ay) to (bx,by); fn(k, isLast)
   trace(ax, ay, bx, by, fn) {
     const r = this.res, x0 = (ax - this.x0) / r, y0 = (ay - this.y0) / r, x1 = (bx - this.x0) / r, y1 = (by - this.y0) / r;
@@ -380,14 +380,24 @@ class Grid {
       if (tx > 1.0001 && ty > 1.0001 && !(i === ie && j === je)) { if (i >= 0 && j >= 0 && i < this.nx && j < this.ny) fn(j * this.nx + i, true); break; }
     }
   }
-  // log-odds scan insertion
+  // log-odds scan insertion, as OctoMap does it: each cell gets at most one update per scan, and a cell that any beam
+  // ends in counts as a hit even if other beams pass through it. Without this, cells at wall ends (door jambs) get one
+  // hit and many misses per scan and erode away.
   insert(p, scan, lf = -0.4, lo = 0.85, lo_min = -4, lo_max = 4, maxR) {
-    const d = this.d, mr = maxR ?? scan.maxR;
+    const d = this.d, mr = maxR ?? scan.maxR, n = this.nx * this.ny;
+    if (!this._st || this._st.length !== n) { this._st = new Int32Array(n); this._sn = 0; }
+    const st = this._st, sh = ++this._sn * 2, sf = sh + 1, hits = []; // st[k] = sh: hit this scan, sf: already freed this scan
+    const clamp = v => v < lo_min ? lo_min : v > lo_max ? lo_max : v;
+    for (let i = 0; i < scan.z.length; i++) {
+      const z = scan.z[i]; if (!(z < mr && z < Infinity)) continue; const a = p.th + scan.a[i], k = this.idx(p.x + z * cos(a), p.y + z * sin(a));
+      if (k >= 0 && st[k] !== sh) { st[k] = sh; hits.push(k); }
+    }
     for (let i = 0; i < scan.z.length; i++) {
       const z = scan.z[i], hit = z < mr && z < Infinity, rr = hit ? z : mr, a = p.th + scan.a[i];
-      const ex = p.x + rr * cos(a), ey = p.y + rr * sin(a);
-      this.trace(p.x, p.y, ex, ey, (k, last) => { const v = d[k] + (last && hit ? lo : lf); d[k] = v < lo_min ? lo_min : v > lo_max ? lo_max : v; });
+      this.trace(p.x, p.y, p.x + rr * cos(a), p.y + rr * sin(a), (k, last) => { if ((last && hit) || st[k] === sh || st[k] === sf) return; st[k] = sf; d[k] = clamp(d[k] + lf); });
     }
+    for (const k of hits) d[k] = clamp(d[k] + lo);
+    if (this._sn > 1e9) { this._st.fill(0); this._sn = 0; }
     this.ver++;
   }
 }

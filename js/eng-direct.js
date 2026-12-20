@@ -102,7 +102,7 @@ H.eng('direct', {
       else { const mr = meanR(); for (const u of sel) e.seeds.push({ h: K, u, mu: mr, s2: (10 / 6) ** 2, a: 10, b: 10, zr: 10, born: e.fr }); }
     }
     e.kfs.push(K); e.kf = K; e.kfRms = 0;
-    if (p.mode === 'dso') { const W = e.kfs.filter(k2 => !k2.out); while (W.length > p.win) { const o = W.shift(); o.out = true; for (const q of o.pts) e.old.push(toW(o.x, q.u, q.r, f)); o.pts = []; o.imm = []; } if (!first) this.ba(e); }
+    if (p.mode === 'dso') { const W = e.kfs.filter(k2 => !k2.out); while (W.length > p.win) { const o = W.shift(); o.out = true; for (const q of o.pts) e.old.push(toW(o.x, q.u, q.r, f)); o.pts = []; o.imm = []; } if (e.old.length > 4000) e.old.splice(0, e.old.length - 4000); if (!first) this.ba(e); }
   },
   mp(e, K, u, r) { const pat = []; for (let j = -3; j <= 3; j++) pat.push(at(K.I, u + j)); return { X: toW(K.x, u, r, e.f), h: K, u, r, pat, miss: 0 }; },
   refs(e, pred) { // reference points for tracking

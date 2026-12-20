@@ -112,6 +112,7 @@ const MODES = {
   vins: { fe: 'klt', lc: true, vio: true, map: 'local' }, okvis: { fe: 'desc', lc: false, vio: true, map: 'local' }, basalt: { fe: 'klt', lc: false, vio: true, map: 'local' },
   kimera: { fe: 'klt', lc: true, vio: true, map: 'local', mesh: true },
 };
+const GONE = Object.freeze({ id: -1, fid: -1, X: Object.freeze([0, 0]), kf0: -1, dead: true, far: false, bad: false }); // placeholder for a pruned VO landmark
 H.eng('vslam', {
   sim: true,
   P: { cols: 7, rows: 6, braid: 0.4, feat: 24, fov: 100, maxR: 4, px: 0.7, out: 0.02, cam: 'stereo', base: 0.12, far: 99, win: 7, kfn: 6, kfd: 0.35, kfa: 20, gate: 20, par: 2, lc: true, lcn: 7, imu: true, marg: true, gn: 0.5, an: 0.05, bg: 2, speed: 0.5, wmax: 1, ba: true, baEvery: 3, ref: 'kf', mode: 'orb' },
@@ -178,6 +179,10 @@ H.eng('vslam', {
     if (e.vio && e.kfs.length) { e.kfs.at(-1).imu = e.imuBuf; } e.imuBuf = [];
     e.kfs.push(kf); e.since = 0;
     if (M.map === 'vo' && b) for (const z of Z) { if (z.lm) z.lm.dead = true; z.lm = null; } // stereo VO: fresh 3D points from every keyframe's stereo pair
+    // VO keeps no map: every 50 keyframes, drop observations of keyframes behind the window and replace dead landmarks
+    // nobody references with one shared placeholder, so memory stays flat on long runs (landmark ids stay array indices)
+    if (M.map === 'vo' && kf.i % 50 === 0 && kf.i > 0) { const cut = e.kfs.length - p.win - 2, live = new Set(); for (let i = max(0, cut); i < e.kfs.length; i++) for (const id of e.kfs[i].obs.keys()) live.add(id);
+      for (let i = 0; i < cut; i++) if (e.kfs[i].obs.size) e.kfs[i].obs = new Map(); for (let i = 0; i < e.lms.length; i++) { const l = e.lms[i]; if (l !== GONE && l.dead && !live.has(l.id)) e.lms[i] = GONE; } }
     for (const z of Z) if (z.lm) kf.obs.set(z.lm.id, z);
     // new landmarks: stereo from disparity, monocular by delayed two-view triangulation once the parallax is large enough
     for (const z of Z) {

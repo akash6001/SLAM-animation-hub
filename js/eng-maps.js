@@ -55,7 +55,8 @@ H.eng('mapping', {
     acc: 0.7, fuse: 'bayes', dmax: 1, rad: 0.2, unk: true, speed: 0.6 },
   init(e) {
     const p = e.p, w = e.w, M = p.mode; e.pe = { x: 0, y: 0, th: 0 }; e.A = H.series(); e.B = H.series(); e.ms = 0; e.scan = null; e.sp = null;
-    if (['occ', 'octo', 'esdf', 'tsdf', 'sem'].includes(M)) { e.G = new H.Grid(w.w, w.h, p.res); e.nC = e.G.nx * e.G.ny; }
+    // the grid is offset by half a cell so the maze walls (on whole metres) fall on cell centres, not on cell boundaries
+    if (['occ', 'octo', 'esdf', 'tsdf', 'sem'].includes(M)) { e.G = new H.Grid(w.w + p.res, w.h + p.res, p.res, -p.res / 2, -p.res / 2); e.nC = e.G.nx * e.G.ny; }
     if (M === 'octo') { e.qt = { leaves: [], nodes: 0, inner: 0 }; }
     if (M === 'tsdf') { e.W = new Float32Array(e.nC); e.surf = []; }
     if (M === 'sem') { e.L = new Float32Array(e.nC * 4); e.tc = new Int8Array(e.nC).fill(-1); e.nl = new Uint16Array(e.nC); }
@@ -238,7 +239,7 @@ H.eng('mapping', {
       H.dGrid(g, v, G, (l, k) => { const q = e._post.get(k); if (q) { const C = cols[q[0]], t = 0.35 + 0.65 * max(...q[1]); return [P[0] + (C[0] - P[0]) * t, P[1] + (C[1] - P[1]) * t, P[2] + (C[2] - P[2]) * t, 255]; } if (abs(l) < 0.05) return [F[0], F[1], F[2], 255]; const t = 1 / (1 + exp(-l)); return [P[0] + (I[0] - P[0]) * t * 0.5, P[1] + (I[1] - P[1]) * t * 0.5, P[2] + (I[2] - P[2]) * t * 0.5, 255]; });
       H.dMaze(g, v, w, { a: 0.1 });
     } else if (M === 'esdf') {
-      if (e.E) { if (!e.EG) e.EG = new H.Grid(w.w, w.h, G.res); e.EG.d = e.E; e.EG.ver = e.ver; const A = g.c.rgb.acc, P = g.c.rgb.panel, I = g.c.rgb.ink, F = g.c.rgb.faint, Rr = g.c.rgb.red, d = G.d;
+      if (e.E) { if (!e.EG) e.EG = new H.Grid(w.w + G.res, w.h + G.res, G.res, G.x0, G.y0); e.EG.d = e.E; e.EG.ver = e.ver; const A = g.c.rgb.acc, P = g.c.rgb.panel, I = g.c.rgb.ink, F = g.c.rgb.faint, Rr = g.c.rgb.red, d = G.d;
         H.dGrid(g, v, e.EG, (x, k) => { if (d[k] > 0.4) return [I[0], I[1], I[2], 255]; if (abs(d[k]) < 0.05) return p.unk ? [F[0] * 0.92, F[1] * 0.92, F[2] * 0.92, 255] : [F[0], F[1], F[2], 255]; if (x < p.rad) return [P[0] + (Rr[0] - P[0]) * 0.35, P[1] + (Rr[1] - P[1]) * 0.35, P[2] + (Rr[2] - P[2]) * 0.35, 255]; const t = 1 - min(1, x / p.dmax), b = (floor(x / 0.1) % 2) ? 0.06 : 0; return [P[0] + (A[0] - P[0]) * (t * 0.7 + b), P[1] + (A[1] - P[1]) * (t * 0.7 + b), P[2] + (A[2] - P[2]) * (t * 0.7 + b), 255]; }); }
       H.dMaze(g, v, w, { a: 0.15 }); if (e.path) H.dPath(g, v, e.path, g.c.teal, 3); c.fillStyle = g.c.teal; c.beginPath(); c.arc(v.X(e.goal.x), v.Y(e.goal.y), 6, 0, TAU); c.fill();
       if (e.E) { const k = G.idx(e.sim.p.x, e.sim.p.y), h = G.res, gx = (this.ev(e, e.sim.p.x + h, e.sim.p.y) - this.ev(e, e.sim.p.x - h, e.sim.p.y)) / (2 * h), gy = (this.ev(e, e.sim.p.x, e.sim.p.y + h) - this.ev(e, e.sim.p.x, e.sim.p.y - h)) / (2 * h), n = hypot(gx, gy); if (k >= 0 && n > 0.1) H.arrow(g, v.X(e.sim.p.x), v.Y(e.sim.p.y), v.X(e.sim.p.x) + 34 * gx / n, v.Y(e.sim.p.y) + 34 * gy / n, g.c.blue, 2.5, 8); c.strokeStyle = g.c.a('red', 0.7); c.lineWidth = 1.5; c.beginPath(); c.arc(v.X(e.sim.p.x), v.Y(e.sim.p.y), p.rad * v.s, 0, TAU); c.stroke(); }
@@ -474,7 +475,7 @@ H.eng('scenegraph', {
     e.objs = []; for (let a = 0; a < 3; a++) for (let b = 0; b < 2; b++) for (let k = 0; k < e.p.nobj; k++) { const x = r.u(xs[a] + 0.3, xs[a + 1] - 0.3), y = r.u(ys[b] + 0.3, ys[b + 1] - 0.3); if (w.dist(x, y) < 0.25) continue; e.objs.push({ x, y, c: r.int(OBJ.length), seen: 0, ex: 0, ey: 0 }); }
   },
   init(e) {
-    this.build(e); const w = e.w, p = e.p; e.sim = new H.Sim(w, e.seed, { speed: p.speed }); e.G = new H.Grid(w.w, w.h, 0.1); e.places = new Map(); e.lab = null; e.nr = 0; e.ms = 0; e.scan = null;
+    this.build(e); const w = e.w, p = e.p; e.sim = new H.Sim(w, e.seed, { speed: p.speed }); e.G = new H.Grid(w.w + 0.1, w.h + 0.1, 0.1, -0.05, -0.05); e.places = new Map(); e.lab = null; e.nr = 0; e.ms = 0; e.scan = null;
   },
   step(e) {
     const p = e.p, s = e.sim; s.step(); if (e.t % 2) return; const t0 = performance.now(), P = s.p;
@@ -491,7 +492,7 @@ H.eng('scenegraph', {
     const q = []; for (let k = 0; k < nx * ny; k++) if (lab[k] >= 0 && size[lab[k]] >= 12) q.push(k); else if (lab[k] >= 0) lab[k] = -1;
     for (let h = 0; h < q.length; h++) { const u = q[h], i = u % nx, j = floor(u / nx); for (const v of [i > 0 ? u - 1 : -1, i < nx - 1 ? u + 1 : -1, j > 0 ? u - nx : -1, j < ny - 1 ? u + nx : -1]) if (v >= 0 && lab[v] < 0 && d[v] < -0.4) { lab[v] = lab[u]; q.push(v); } }
     const used = [...new Set([...lab].filter(x => x >= 0))], remap = new Map(used.map((x, i) => [x, i])); for (let k = 0; k < lab.length; k++) if (lab[k] >= 0) lab[k] = remap.get(lab[k]);
-    e.lab = lab; e.nr = used.length; e.labv = (e.labv || 0) + 1; e.Gl = e.Gl || new H.Grid(w.w, w.h, 0.1); e.Gl.d = Float32Array.from(lab); e.Gl.ver = e.labv;
+    e.lab = lab; e.nr = used.length; e.labv = (e.labv || 0) + 1; e.Gl = e.Gl || new H.Grid(w.w + 0.1, w.h + 0.1, 0.1, -0.05, -0.05); e.Gl.d = Float32Array.from(lab); e.Gl.ver = e.labv;
     // places on a lattice where the map is known free; edges between free neighbours
     e.places = new Map(); const s2 = p.ps; for (let y = s2 / 2; y < w.h; y += s2) for (let x = s2 / 2; x < w.w; x += s2) { const k = G.idx(x, y); if (k < 0 || d[k] > -0.4 || E[k] < 0.15) continue; e.places.set(x.toFixed(2) + ',' + y.toFixed(2), { x, y, room: lab[k], clr: E[k] }); }
     e.pe = []; const pl = [...e.places.values()]; for (let i = 0; i < pl.length; i++) for (let j = i + 1; j < pl.length; j++) { const a = pl[i], b = pl[j]; if (hypot(a.x - b.x, a.y - b.y) > s2 * 1.01) continue; if (w.sees(a.x, a.y, b.x, b.y, 0.02)) e.pe.push([a, b]); }
