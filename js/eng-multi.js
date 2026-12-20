@@ -53,6 +53,8 @@ H.eng('multi', {
   },
   optimise(e) { // incremental robust optimisation: each new loop closure enters with a wide kernel (nearly least squares) that narrows step by step (graduated non-convexity)
     const p = e.p, G = e.G; let ann = false; for (const l of e.edges) if (l.mu > 1) { l.mu = max(1, l.mu / 4); ann = true; }
+    // the graph keeps growing, so a full solve every tick gets slower over time: past 300 poses, solve every few ticks instead
+    const every = max(1, floor(G.p.length / 300)); if (e.t % every) return;
     if (!e.dirty && !ann && e.t % 5) return; e.dirty = false;
     G.fix = new Set(); for (const r of e.R) if (r.v.length && r.comp === r.i) G.fix.add(r.v[0]); // each map's anchor stays fixed: robot 1's first keyframe for the shared map
     if (p.mode === 'kmulti') { // distributed: one robot at a time updates its own poses with the others' held fixed (block Gauss-Seidel)
@@ -94,10 +96,12 @@ H.eng('multi', {
     }
   },
   verify(e, i, j) { // Swarm-SLAM: only a budget of candidates can be verified (it costs bandwidth); choose which
+    if (e.cand.length > 400) e.cand.splice(0, e.cand.length - 400); // unverified candidates pile up over a long run; keep the newest
     const p = e.p, pool = e.cand.filter(c => (c.a.r === i && c.b.r === j) || (c.a.r === j && c.b.r === i)); if (!pool.length) return;
     let pick; if (p.sel === 'greedy') pick = pool.slice(0, p.budget);
     else { // prefer candidates that connect separate maps, then ones far from existing inter-robot loops (spreads constraints, raising algebraic connectivity)
-      const score = c => { const sep = e.R[c.a.r].comp !== e.R[c.b.r].comp ? 1e6 : 0; let dmin = 1e9; for (const l of e.edges) if (l.inter) { const ka = e.kfOf.get(l.i), kb = e.kfOf.get(l.j); dmin = min(dmin, abs(ka.k - c.a.k) + abs(kb.k - c.b.k), abs(kb.k - c.a.k) + abs(ka.k - c.b.k)); } return sep + min(dmin, 1e5); };
+      const inter = []; for (const l of e.edges) if (l.inter) inter.push([e.kfOf.get(l.i).k, e.kfOf.get(l.j).k]);
+      const score = c => { const sep = e.R[c.a.r].comp !== e.R[c.b.r].comp ? 1e6 : 0; let dmin = 1e9; for (const [ka, kb] of inter) dmin = min(dmin, abs(ka - c.a.k) + abs(kb - c.b.k), abs(kb - c.a.k) + abs(ka - c.b.k)); return sep + min(dmin, 1e5); };
       pick = pool.map(c => [score(c), c]).sort((x, y) => y[0] - x[0]).slice(0, p.budget).map(x => x[1]); }
     e.cand = e.cand.filter(c => !pick.includes(c)); e.ver += pick.length; e.msgs += pick.length * 10;
     this.tryMerge(e, pick.filter(c => !c.bad || e.r() < 0.5));
@@ -107,7 +111,8 @@ H.eng('multi', {
     H.dMaze(g, v, w, { a: 0.18 });
     if (p.mode !== 'merge' && !e.server) for (const r of e.R) { c.strokeStyle = g.c.a(r.col, 0.12); c.lineWidth = 1; c.beginPath(); c.arc(v.X(r.sim.p.x), v.Y(r.sim.p.y), p.range * v.s, 0, TAU); c.stroke(); }
     for (const k of e.contact) { const [i, j] = k.split(',').map(Number), a = e.R[i].sim.p, b = e.R[j].sim.p; H.mLine(g, v.X(a.x), v.Y(a.y), v.X(b.x), v.Y(b.y), g.c.a('gold', 0.9), 2, [4, 3]); }
-    for (const r of e.R) { if (r.comp !== c0) continue; c.fillStyle = g.c.a(r.col, 0.45); for (const vid of r.v) { const P = G.p[vid], kf = e.kfOf.get(vid); for (const q of kf.pts) { const [x, y] = H.tf(P, q[0], q[1]); c.fillRect(v.X(x) - 1, v.Y(y) - 1, 2, 2); } } }
+    const nkf = e.R.reduce((a, r) => a + r.v.length, 0), kst = max(1, Math.ceil(nkf / 800)); // draw at most about 800 keyframes' points
+    for (const r of e.R) { if (r.comp !== c0) continue; c.fillStyle = g.c.a(r.col, 0.45); for (let ii = 0; ii < r.v.length; ii += kst) { const vid = r.v[ii]; const P = G.p[vid], kf = e.kfOf.get(vid); for (const q of kf.pts) { const [x, y] = H.tf(P, q[0], q[1]); c.fillRect(v.X(x) - 1, v.Y(y) - 1, 2, 2); } } }
     for (const l of e.edges) { if (!l.inter) continue; const a = G.p[l.i], b = G.p[l.j], ra = e.R[e.kfOf.get(l.i).r], rb = e.R[e.kfOf.get(l.j).r]; if (ra.comp !== c0 || rb.comp !== c0) continue; const wgt = l.wgt ?? 1; H.mLine(g, v.X(a.x), v.Y(a.y), v.X(b.x), v.Y(b.y), l.bad ? g.c.a('red', 0.15 + 0.8 * wgt) : g.c.a('teal', 0.9), l.bad ? 1 + wgt : 2, wgt < 0.5 ? [3, 3] : null); }
     for (const r of e.R) { if (r.comp === c0) H.dPath(g, v, r.v.map(i => G.p[i]), g.c[r.col], 1.6); H.dRobot(g, v, r.sim.p, r.comp === c0 ? g.c.ink : g.c.a('ink', 0.35), 0.12, r.comp === c0 ? {} : { fill: 'transparent' }); const P = r.comp === c0 ? this.now(e, r) : null; if (P) H.dRobot(g, v, P, g.c[r.col], 0.1, { fill: 'transparent', lw: 2.5 }); }
     const rr = H.rows(s, 2); H.plot(g, rr[0], [{ d: e.err.e.d, c: 'acc' }], { title: 'Position error (m)', lo: 0 });
