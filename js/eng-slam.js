@@ -4,19 +4,47 @@
 const { sin, cos, atan2, sqrt, abs, min, max, floor, ceil, exp, log, PI, hypot } = Math;
 const L = H.L, D = PI / 180, TAU = H.TAU;
 
-/* ---------- sparse pose-graph solver (analytic Jacobians, block-Jacobi PCG) ---------- */
+/* ---------- sparse pose-graph solver (analytic Jacobians, block Cholesky with a minimum-degree ordering) ---------- */
+/* Solve H x = b for a symmetric positive definite H made of 3×3 blocks: diagonal blocks D (n × 9) and off-diagonal blocks off = [i, j, H_ij].
+   Variables are eliminated in minimum-degree order. A pose with only two odometry neighbours costs almost nothing, so long trajectories stay cheap. */
+const blockChol = (n, D9, off, b) => {
+  const A = Array.from({ length: n }, () => new Map()), x = Float64Array.from(b), add = (i, j, k, v) => { let B = A[i].get(j); if (!B) A[i].set(j, B = new Float64Array(9)); B[k] += v; };
+  for (const [i, j, B] of off) for (let u = 0; u < 3; u++) for (let v = 0; v < 3; v++) { add(i, j, u * 3 + v, B[u * 3 + v]); add(j, i, v * 3 + u, B[u * 3 + v]); }
+  const Q = [], put = i => { const d = A[i].size; (Q[d] = Q[d] || []).push(i); }, done = new Uint8Array(n), Di = new Float64Array(n * 9), order = []; for (let i = n - 1; i >= 0; i--) put(i);
+  let d0 = 0;
+  while (order.length < n) {
+    while (!Q[d0] || !Q[d0].length) d0++;
+    const i = Q[d0].pop(); if (done[i] || A[i].size !== d0) continue; // an old queue entry: its degree has changed since
+    done[i] = 1; order.push(i);
+    const o = i * 9, a = D9[o], p = D9[o + 1], q = D9[o + 2], d = D9[o + 4], r = D9[o + 5], f = D9[o + 8], c0 = d * f - r * r, c1 = q * r - p * f, c2 = p * r - q * d, det = 1 / (a * c0 + p * c1 + q * c2);
+    const V = [c0 * det, c1 * det, c2 * det, c1 * det, (a * f - q * q) * det, (p * q - a * r) * det, c2 * det, (p * q - a * r) * det, (a * d - p * p) * det]; for (let k = 0; k < 9; k++) Di[o + k] = V[k];
+    const nb = [...A[i]], W = nb.map(([, B]) => { const w = new Float64Array(9); for (let u = 0; u < 3; u++) for (let v = 0; v < 3; v++) w[u * 3 + v] = B[u] * V[v] + B[3 + u] * V[3 + v] + B[6 + u] * V[6 + v]; return w; }); // H_ji D⁻¹
+    for (let s = 0; s < nb.length; s++) {
+      const j = nb[s][0], w = W[s], Bj = nb[s][1]; A[j].delete(i);
+      for (let u = 0; u < 3; u++) { x[j * 3 + u] -= w[u * 3] * x[i * 3] + w[u * 3 + 1] * x[i * 3 + 1] + w[u * 3 + 2] * x[i * 3 + 2]; for (let v = 0; v < 3; v++) D9[j * 9 + u * 3 + v] -= w[u * 3] * Bj[v] + w[u * 3 + 1] * Bj[3 + v] + w[u * 3 + 2] * Bj[6 + v]; }
+      for (let t = 0; t < s; t++) { const k = nb[t][0], Bk = nb[t][1]; let M = A[j].get(k), N = A[k].get(j); if (!M) { A[j].set(k, M = new Float64Array(9)); A[k].set(j, N = new Float64Array(9)); }
+        for (let u = 0; u < 3; u++) for (let v = 0; v < 3; v++) { const h = w[u * 3] * Bk[v] + w[u * 3 + 1] * Bk[3 + v] + w[u * 3 + 2] * Bk[6 + v]; M[u * 3 + v] -= h; N[v * 3 + u] -= h; } }
+    }
+    for (const [j] of nb) { put(j); if (A[j].size < d0) d0 = A[j].size; }
+  }
+  for (let s = n - 1; s >= 0; s--) { // back-substitution: x_i = D⁻¹ (b_i − Σ H_ij x_j)
+    const i = order[s], y = [x[i * 3], x[i * 3 + 1], x[i * 3 + 2]], o = i * 9; for (const [j, B] of A[i]) for (let u = 0; u < 3; u++) y[u] -= B[u * 3] * x[j * 3] + B[u * 3 + 1] * x[j * 3 + 1] + B[u * 3 + 2] * x[j * 3 + 2];
+    for (let u = 0; u < 3; u++) x[i * 3 + u] = Di[o + u * 3] * y[0] + Di[o + u * 3 + 1] * y[1] + Di[o + u * 3 + 2] * y[2];
+  }
+  return x;
+};
 class PG {
-  constructor() { this.p = []; this.e = []; this.fix = new Set([0]); this.lam = 0; this.it = 0; this.cg = 0; } // cg = 0: iteration cap grows with the graph (a long chain needs about n CG steps)
+  constructor() { this.p = []; this.e = []; this.fix = new Set([0]); this.lam = 0; this.it = 0; }
   add(p) { this.p.push({ x: p.x, y: p.y, th: p.th }); return this.p.length - 1; }
   edge(i, j, z, w = [10, 10, 20], o = {}) { const e = Object.assign({ i, j, z: { x: z.x, y: z.y, th: z.th }, w, rob: null, lc: false, out: false, wr: 1 }, o); this.e.push(e); return e; }
   res(e) { const a = this.p[e.i], b = this.p[e.j], c = cos(a.th), s = sin(a.th), dx = b.x - a.x, dy = b.y - a.y; return [(c * dx + s * dy - e.z.x) * e.w[0], (-s * dx + c * dy - e.z.y) * e.w[1], H.wrap(b.th - a.th - e.z.th) * e.w[2]]; }
   rw(e, e2) { const R = e.rob; if (!R || R === 'none') return [e2, 1]; const k = e.k || 1; if (R === 'huber') { const r = sqrt(e2); return r <= k ? [e2, 1] : [2 * k * r - k * k, k / r]; } if (R === 'cauchy') return [k * k * log(1 + e2 / (k * k)), 1 / (1 + e2 / (k * k))]; return [e2, 1]; }
   chi2() { let c = 0; for (const e of this.e) { const r = this.res(e); c += this.rw(e, r[0] * r[0] + r[1] * r[1] + r[2] * r[2])[0]; } return c; }
-  step(lam = 0, maxCg = 0) {
+  step(lam = 0) {
     const n = this.p.length, Dg = new Float64Array(n * 9), b = new Float64Array(n * 3), off = [];
     let chi = 0;
     for (const e of this.e) {
-      const a = this.p[e.i], q = this.p[e.j], c = cos(a.th), s = sin(a.th), dx = q.x - a.x, dy = q.y - a.y, r = this.res(e), e2 = r[0] * r[0] + r[1] * r[1] + r[2] * r[2], [cc, wr] = this.rw(e, e2); chi += cc; e.wr = wr;
+      const a = this.p[e.i], q = this.p[e.j], c = cos(a.th), s = sin(a.th), dx = q.x - a.x, dy = q.y - a.y, r = this.res(e), e2 = r[0] * r[0] + r[1] * r[1] + r[2] * r[2], [cc, wr] = this.rw(e, e2); chi += cc; e.wr = wr; if (this.fix.has(e.i) && this.fix.has(e.j)) continue;
       const w = e.w, A = [[-c * w[0], -s * w[0], (-s * dx + c * dy) * w[0]], [s * w[1], -c * w[1], (-c * dx - s * dy) * w[1]], [0, 0, -w[2]]], B = [[c * w[0], s * w[0], 0], [-s * w[1], c * w[1], 0], [0, 0, w[2]]];
       const fi = this.fix.has(e.i), fj = this.fix.has(e.j), blk = new Float64Array(9);
       for (let u = 0; u < 3; u++) {
@@ -28,18 +56,8 @@ class PG {
     }
     for (const f of this.fix) { for (let k = 0; k < 9; k++) Dg[f * 9 + k] = k % 4 === 0 ? 1 : 0; b[f * 3] = b[f * 3 + 1] = b[f * 3 + 2] = 0; }
     for (let i = 0; i < n; i++) for (let u = 0; u < 3; u++) Dg[i * 9 + u * 4] = Dg[i * 9 + u * 4] * (1 + lam) + 1e-9;
-    // block-Jacobi preconditioner
-    const Mi = new Float64Array(n * 9); for (let i = 0; i < n; i++) { const m = [[Dg[i * 9], Dg[i * 9 + 1], Dg[i * 9 + 2]], [Dg[i * 9 + 3], Dg[i * 9 + 4], Dg[i * 9 + 5]], [Dg[i * 9 + 6], Dg[i * 9 + 7], Dg[i * 9 + 8]]], v = L.inv(m); for (let u = 0; u < 3; u++) for (let w2 = 0; w2 < 3; w2++) Mi[i * 9 + u * 3 + w2] = v[u][w2]; }
-    const N3 = n * 3, mv = (x, y) => { y.fill(0); for (let i = 0; i < n; i++) for (let u = 0; u < 3; u++) { let s2 = 0; for (let v = 0; v < 3; v++) s2 += Dg[i * 9 + u * 3 + v] * x[i * 3 + v]; y[i * 3 + u] = s2; } for (const [i, j, B] of off) for (let u = 0; u < 3; u++) for (let v = 0; v < 3; v++) { y[i * 3 + u] += B[u * 3 + v] * x[j * 3 + v]; y[j * 3 + v] += B[u * 3 + v] * x[i * 3 + u]; } };
-    const pre = (r, z) => { for (let i = 0; i < n; i++) for (let u = 0; u < 3; u++) { let s2 = 0; for (let v = 0; v < 3; v++) s2 += Mi[i * 9 + u * 3 + v] * r[i * 3 + v]; z[i * 3 + u] = s2; } };
-    const x = new Float64Array(N3), r = new Float64Array(N3), z = new Float64Array(N3), p = new Float64Array(N3), Ap = new Float64Array(N3);
-    for (let k = 0; k < N3; k++) r[k] = -b[k]; pre(r, z); p.set(z); let rz = 0, r0 = 0; for (let k = 0; k < N3; k++) { rz += r[k] * z[k]; r0 += r[k] * r[k]; }
-    const mx = maxCg || min(2 * N3, this.cg || max(400, N3));
-    for (let it = 0; it < mx; it++) {
-      mv(p, Ap); let pAp = 0; for (let k = 0; k < N3; k++) pAp += p[k] * Ap[k]; if (pAp <= 0) break; const al = rz / pAp; let rr = 0;
-      for (let k = 0; k < N3; k++) { x[k] += al * p[k]; r[k] -= al * Ap[k]; rr += r[k] * r[k]; } if (rr < 1e-12 * max(r0, 1e-12)) break;
-      pre(r, z); let rz2 = 0; for (let k = 0; k < N3; k++) rz2 += r[k] * z[k]; const be = rz2 / rz; rz = rz2; for (let k = 0; k < N3; k++) p[k] = z[k] + be * p[k];
-    }
+    for (let k = 0; k < n * 3; k++) b[k] = -b[k];
+    const x = blockChol(n, Dg, off, b);
     let dn = 0; for (let i = 0; i < n; i++) { if (this.fix.has(i)) continue; const P = this.p[i]; P.x += x[i * 3]; P.y += x[i * 3 + 1]; P.th = H.wrap(P.th + x[i * 3 + 2]); dn += x[i * 3] ** 2 + x[i * 3 + 1] ** 2; }
     this.it++; return { chi, dx: sqrt(dn) };
   }
@@ -293,7 +311,7 @@ H.eng('gridslam', {
 H.eng('posegraph', {
   sim: true, P: { cols: 8, rows: 6, braid: 0.4, an: 1.5, sp: 0.5, lc: 0.6, out: 0, kern: 'none', solver: 'lm', thr: 0.02, mode: 'pgo' },
   init(e) {
-    const p = e.p; e.g = new PG(); e.g.cg = 3000; e.chi = H.series(); e.ate = H.series(); e.phase = 0; e.cnt = 0; e.iter = 0; e.truth = []; e.lc = 0; e.oc = 0; e.touch = H.series(); e.batch = H.series(); e.hi = new Set(); e.re = new Set();
+    const p = e.p; e.g = new PG(); e.chi = H.series(); e.ate = H.series(); e.phase = 0; e.cnt = 0; e.iter = 0; e.truth = []; e.lc = 0; e.oc = 0; e.touch = H.series(); e.batch = H.series(); e.hi = new Set(); e.re = new Set();
     e.dr = { ...e.sim.p }; e.last = { ...e.sim.p }; e.lastT = { ...e.sim.p }; e.trav = 0; e.g.add(e.dr); e.truth.push({ ...e.sim.p });
     if (p.mode === 'pgo') { let n = 0; while (e.sim.ri < e.sim.route.length && n++ < 6000) this.adv(e, true); e.phase = 1; e.chi.push(e.g.chi2()); this.ate(e); }
   },
@@ -313,7 +331,8 @@ H.eng('posegraph', {
     const g = e.g, before = g.p.map(q => ({ ...q })); let lo = j - 1; for (const ed of g.e) if (ed.j === j && ed.lc) lo = min(lo, ed.i);
     for (let k = 0; k < (newLc ? 4 : 1); k++) g.step(newLc ? 1e-4 : 0);
     e.re = new Set(); for (let a = lo; a <= j; a++) e.re.add(a); e.hi = new Set(); g.p.forEach((q, i) => { if (hypot(q.x - before[i].x, q.y - before[i].y) > e.p.thr) e.hi.add(i); });
-    e.touch.push(new Set([...e.re, ...e.hi]).size); // variables touched: the union of relinearised and re-eliminated ones e.batch.push(g.p.length); e.chi.push(g.chi2()); this.ate(e);
+    e.touch.push(new Set([...e.re, ...e.hi]).size); // variables touched: the union of relinearised and re-eliminated ones
+    e.batch.push(g.p.length); e.chi.push(g.chi2()); this.ate(e);
   },
   ate(e) { let s = 0; e.g.p.forEach((q, i) => { s += (q.x - e.truth[i].x) ** 2 + (q.y - e.truth[i].y) ** 2; }); e.ate.push(sqrt(s / e.g.p.length)); },
   step(e) {
@@ -461,8 +480,8 @@ H.eng('lidarslam', {
   draw(e, g) {
     const { m, s } = H.lay(g, 0.28), w = e.w, v = e.v = H.view(m, -0.4, -0.4, w.w + 0.4, w.h + 0.4), c = g.ctx, G = e.g, p = e.p;
     H.dMaze(g, v, w, { a: 0.15 });
-    const cols = ['acc', 'blue', 'teal', 'gold', 'plum', 'red'];
-    for (const n of e.N) { if (n.gone) continue; const P = G.p[n.id], col = p.mode === 'carto' ? g.c.a(cols[n.sm % cols.length], 0.75) : p.mode === 'rtab' ? (n.mem === 'ltm' ? g.c.a('mut', 0.35) : n.mem === 'stm' ? g.c.a('acc', 0.85) : g.c.a('ink', 0.7)) : g.c.a('ink', 0.7); c.fillStyle = col; const cc = cos(P.th), ss = sin(P.th); for (let i = 0; i < n.pts.length; i += 2) { const q = n.pts[i]; c.fillRect(v.X(P.x + cc * q[0] - ss * q[1]) - 1, v.Y(P.y + ss * q[0] + cc * q[1]) - 1, 2, 2); } }
+    const cols = ['acc', 'blue', 'teal', 'gold', 'plum', 'red'], dk = 2 * max(1, ceil(e.N.length / 250)); // on a long run draw fewer points per scan: overlapping scans fill the gaps
+    for (const n of e.N) { if (n.gone) continue; const P = G.p[n.id], col = p.mode === 'carto' ? g.c.a(cols[n.sm % cols.length], 0.75) : p.mode === 'rtab' ? (n.mem === 'ltm' ? g.c.a('mut', 0.35) : n.mem === 'stm' ? g.c.a('acc', 0.85) : g.c.a('ink', 0.7)) : g.c.a('ink', 0.7); c.fillStyle = col; const cc = cos(P.th), ss = sin(P.th); for (let i = n.id % dk; i < n.pts.length; i += dk) { const q = n.pts[i]; c.fillRect(v.X(P.x + cc * q[0] - ss * q[1]) - 1, v.Y(P.y + ss * q[0] + cc * q[1]) - 1, 2, 2); } }
     for (const ed of G.e) if (ed.lc) { const a = G.p[ed.i], b = G.p[ed.j]; c.strokeStyle = g.c.a('teal', 0.4 + 0.6 * ed.wr); c.lineWidth = 1.6; c.beginPath(); c.moveTo(v.X(a.x), v.Y(a.y)); c.lineTo(v.X(b.x), v.Y(b.y)); c.stroke(); }
     H.dPath(g, v, G.p, g.c.acc, 1.5); c.fillStyle = g.c.acc; for (const n of e.N) { if (n.gone) continue; const q = G.p[n.id]; c.fillRect(v.X(q.x) - 1.8, v.Y(q.y) - 1.8, 3.6, 3.6); }
     if (p.mode === 'toolbox') { c.strokeStyle = g.c.a('red', 0.6); for (const n of e.N) if (n.gone) { const q = G.p[n.id]; c.beginPath(); c.moveTo(v.X(q.x) - 3, v.Y(q.y) - 3); c.lineTo(v.X(q.x) + 3, v.Y(q.y) + 3); c.stroke(); } }

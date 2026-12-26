@@ -179,10 +179,10 @@ H.eng('vslam', {
     if (e.vio && e.kfs.length) { e.kfs.at(-1).imu = e.imuBuf; } e.imuBuf = [];
     e.kfs.push(kf); e.since = 0;
     if (M.map === 'vo' && b) for (const z of Z) { if (z.lm) z.lm.dead = true; z.lm = null; } // stereo VO: fresh 3D points from every keyframe's stereo pair
-    // VO keeps no map: every 50 keyframes, drop observations of keyframes behind the window and replace dead landmarks
-    // nobody references with one shared placeholder, so memory stays flat on long runs (landmark ids stay array indices)
+    // VO keeps no map: every 50 keyframes, drop observations of keyframes behind the window and replace landmarks
+    // no recent keyframe sees with one shared placeholder, so memory stays flat on long runs (landmark ids stay array indices)
     if (M.map === 'vo' && kf.i % 50 === 0 && kf.i > 0) { const cut = e.kfs.length - p.win - 2, live = new Set(); for (let i = max(0, cut); i < e.kfs.length; i++) for (const id of e.kfs[i].obs.keys()) live.add(id);
-      for (let i = 0; i < cut; i++) if (e.kfs[i].obs.size) e.kfs[i].obs = new Map(); for (let i = 0; i < e.lms.length; i++) { const l = e.lms[i]; if (l !== GONE && l.dead && !live.has(l.id)) e.lms[i] = GONE; } }
+      for (let i = 0; i < cut; i++) if (e.kfs[i].obs.size) e.kfs[i].obs = new Map(); for (let i = 0; i < e.lms.length; i++) { const l = e.lms[i]; if (l !== GONE && !live.has(l.id)) e.lms[i] = GONE; } }
     for (const z of Z) if (z.lm) kf.obs.set(z.lm.id, z);
     // new landmarks: stereo from disparity, monocular by delayed two-view triangulation once the parallax is large enough
     for (const z of Z) {
@@ -290,7 +290,7 @@ H.eng('vslam', {
       rels.forEach((r, j) => { const s2 = sc(kOld + 1 + j); P0 = H.oplus(P0, { x: r.x * s2, y: r.y * s2, th: r.th }); K[kOld + 1 + j].x = [P0.x, P0.y, P0.th]; });
       this.lmApply(e, lr, sc); cur = P(); T = kabsch(keep.map(i => cur[i]), keep.map(i => Q[i]), false); }
     const errOf = k => hypot(k.x[0] - k.tru.x, k.x[1] - k.tru.y), dbg = { kOld, cur: kf.i, before: errOf(kf), oldErr: errOf(K[kOld]), corrErr: hypot(corrPose.x - kf.tru.x, corrPose.y - kf.tru.y), n: keep.length, rms, s: T.s };
-    const g = new H.PG(); g.cg = 2000; for (const k of K) g.add({ x: k.x[0], y: k.x[1], th: k.x[2] }); g.fix = new Set([0]);
+    const g = new H.PG(); for (const k of K) g.add({ x: k.x[0], y: k.x[1], th: k.x[2] }); g.fix = new Set([0]);
     for (let i = 1; i < K.length; i++) g.edge(i - 1, i, H.rel(g.p[i - 1], g.p[i]), [30, 30, 80]);
     // essential graph: earlier loop closures and strong covisibility links keep already-consistent parts rigid
     for (const [a, c] of e.lcE || []) g.edge(a, c, H.rel(g.p[a], g.p[c]), [60, 60, 150]);

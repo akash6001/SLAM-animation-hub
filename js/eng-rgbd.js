@@ -56,7 +56,11 @@ H.eng('rgbd', {
       if (S && hypot(W[0] - S.p[0], W[1] - S.p[1]) < max(3 * sg, 0.03) && S.n[0] * Nw[0] + S.n[1] * Nw[1] > 0.7) { const w2 = S.w + 1; S.p = [(S.w * S.p[0] + W[0]) / w2, (S.w * S.p[1] + W[1]) / w2]; const nx = S.w * S.n[0] + Nw[0], ny = S.w * S.n[1] + Nw[1], l = hypot(nx, ny); S.n = [nx / l, ny / l]; S.c = (S.w * S.c + z.I[i]) / w2; S.r = min(S.r, 0.7 * d / f); S.w = min(40, w2); S.t = now; S.k = k; }
       else if (!S || inC(x, S.p)[0] > P[0] + 3 * sg) e.S.push({ p: W, n: Nw, c: z.I[i], r: 0.7 * d / f, w: 1, t: now, born: now, k }); }
     // unstable surfels that were never confirmed are removed
-    if (now % 5 === 0) e.S = e.S.filter(s => s.w >= p.conf || now - s.born < 15); if (e.S.length > 9000) e.S.splice(0, e.S.length - 9000);
+    if (now % 5 === 0) e.S = e.S.filter(s => s.w >= p.conf || now - s.born < 15); if (now % 300 === 0) this.thin(e); if (e.S.length > 9000) e.S.splice(0, e.S.length - 9000);
+  },
+  thin(e) { // merge duplicates: repeated passes lay new surfels over old ones, so of the inactive surfels in one 2 cm cell facing the same way only the most confident stays
+    const p = e.p, B = new Map(), key = s => floor(s.p[0] / 0.02) + ',' + floor(s.p[1] / 0.02) + ',' + floor((atan2(s.n[1], s.n[0]) + PI / 4 + 2 * PI) / (PI / 2)) % 4, old = s => s.w >= p.conf && e.fr - s.t > p.win;
+    for (const s of e.S) if (old(s)) { const k = key(s), b = B.get(k); if (!b || s.w > b.w) B.set(k, s); } e.S = e.S.filter(s => !old(s) || B.get(key(s)) === s);
   },
   step(e) { // the depth camera runs at fps frames per simulation step (30 Hz by default): ICP with projective association needs small motions
     const p = e.p, t0 = performance.now(), p0 = { ...e.sim.p }; e.sim.step(); const p1 = e.sim.p, nf = max(1, p.fps | 0);

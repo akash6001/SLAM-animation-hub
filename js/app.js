@@ -32,7 +32,7 @@ class Host {
       else if (a === 'new') { this.seed = 1 + Math.floor(Math.random() * 99999); this.reset(); }
     });
     const sp = $('.speed input', stage); sp.addEventListener('input', () => { this.speed = 2 ** +sp.value; $('.speed output', stage).textContent = (this.speed < 1 ? this.speed.toFixed(2) : this.speed.toFixed(this.speed % 1 ? 1 : 0)) + '×'; });
-    this.cv.addEventListener('pointerdown', ev => {
+    this.cv.addEventListener('click', ev => { // a click or a tap; a swipe on a phone scrolls the page instead
       const e = this.e; if (!e || !e.sim || !e.v) { this.eng.click && this.eng.click(e, ev.offsetX, ev.offsetY); return; }
       const [x, y] = e.v.inv(ev.offsetX, ev.offsetY); if (e.w.inside(x, y)) { e.sim.goal(x, y); this.o.onDrive && this.o.onDrive('goal'); }
     });
@@ -41,7 +41,7 @@ class Host {
     const loop = () => { if (this.dead) return; this.raf = requestAnimationFrame(loop); this.loop(); }; this.raf = requestAnimationFrame(loop);
   }
   key(ev, down) {
-    const e = this.e; if (!e || !e.sim) return; const k = { ArrowUp: 'u', w: 'u', W: 'u', ArrowDown: 'd', s: 'd', S: 'd', ArrowLeft: 'l', a: 'l', A: 'l', ArrowRight: 'r', d: 'r', D: 'r' }[ev.key];
+    const e = this.e; if (!e || !e.sim || down && (ev.ctrlKey || ev.metaKey || ev.altKey)) return; const k = { ArrowUp: 'u', w: 'u', W: 'u', ArrowDown: 'd', s: 'd', S: 'd', ArrowLeft: 'l', a: 'l', A: 'l', ArrowRight: 'r', d: 'r', D: 'r' }[ev.key];
     if (!k) return; ev.preventDefault(); e.sim.keys[k] = down; if (down && e.sim.mode !== 'keys') { e.sim.mode = 'keys'; this.o.onDrive && this.o.onDrive('keys'); }
   }
   btn() { const b = $('[data-a=play]', this.stage); b.textContent = this.play ? 'Pause' : 'Play'; b.setAttribute('aria-pressed', String(this.play)); }
@@ -233,8 +233,9 @@ document.querySelectorAll('.skins .sw').forEach(b => b.addEventListener('click',
 const sbtn = $('#skinbtn'); if (sbtn) sbtn.addEventListener('click', () => { const i = H.SKINS.findIndex(x => x[0] === H.skin()); setSkin(H.SKINS[(i + 1) % H.SKINS.length][0], true); });
 setSkin(H.skin(), false);
 buildNav(); route(); window.addEventListener('hashchange', route);
-window.addEventListener('keydown', ev => { if (!host || !host.e || !host.e.sim || location.hash.slice(1) && location.hash !== '#sandbox') return; if (/INPUT|SELECT|TEXTAREA/.test(document.activeElement && document.activeElement.tagName)) return; host.key(ev, true); });
-window.addEventListener('keyup', ev => { if (host && host.e && host.e.sim) host.key(ev, false); });
+// in "Arrow keys" mode the sandbox listens to the whole page; in the other modes only the focused canvas does, so the arrows still scroll the page
+window.addEventListener('keydown', ev => { if (!host || !host.e || !host.e.sim || host.e.sim.mode !== 'keys' || ev.target === host.cv || location.hash.slice(1) && location.hash !== '#sandbox') return; if (/INPUT|SELECT|TEXTAREA/.test(document.activeElement && document.activeElement.tagName)) return; host.key(ev, true); });
+window.addEventListener('keyup', ev => { if (host && host.e && host.e.sim && ev.target !== host.cv) host.key(ev, false); });
 // test hook: run a method headless for n steps
 H.test = (id, n = 200) => { const m = H.M.find(x => x.id === id); if (!m) return 'missing ' + id; history.replaceState(null, '', '#' + id); route(); const h = host; h.play = false; const t0 = performance.now(); for (let i = 0; i < n && !h.err; i++) h.tick(); const t1 = performance.now(); h.draw(); h.readout(); return { id, err: h.err, ms: +((t1 - t0) / n).toFixed(2), stats: (h.eng.stats ? h.eng.stats(h.e) : []).map(x => x.join(': ')).join(' | ') }; };
 H.tickHost = (n = 150) => { const h = host; if (!h) return { err: 'no host' }; h.play = false; const t0 = performance.now(); for (let i = 0; i < n && !h.err; i++) h.tick(); const ms = (performance.now() - t0) / n; h.draw(); h.readout(); return { err: h.err || null, ms: +ms.toFixed(2) }; };
