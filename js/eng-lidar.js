@@ -49,7 +49,7 @@ H.eng('scanreg', {
     if (p.mode === 'icp' || p.mode === 'gicp') e.nrm = e.ref.map(q => { const nb = e.kd.knn(q[0], q[1], p.k, 0.5).map(i => e.ref[i]); return nb.length >= 3 ? covOf(nb) : null; });
     if (p.mode === 'gicp') { const kd2 = new KD(e.src, 0.25); e.scov = e.src.map(q => { const nb = kd2.knn(q[0], q[1], p.k, 0.5).map(i => e.src[i]); return nb.length >= 3 ? this.reg(covOf(nb), p.eps) : [[0.01, 0], [0, 0.01]]; }); e.rcov = e.nrm.map(c => c ? this.reg(c, p.eps) : [[0.01, 0], [0, 0.01]]); }
     if (p.mode === 'ndt') this.ndtBuild(e);
-    if (p.mode === 'csm') { e.G = H.lookup(e.ref, p.res, 0.8, 1.5); e.resp = null; }
+    if (p.mode === 'csm') { e.G = H.lookup(e.ref, p.res, 0.8, 1.5); e.resp = null; e.cov = null; }
   },
   reg(c, eps) { const e = eig2(c.a, c.b, c.c), u = [cos(e.an), sin(e.an)], v = [-u[1], u[0]], s = 0.01; return [[s * (u[0] * u[0] + eps * v[0] * v[0]), s * (u[0] * u[1] + eps * v[0] * v[1])], [s * (u[0] * u[1] + eps * v[0] * v[1]), s * (u[1] * u[1] + eps * v[1] * v[1])]]; },
   ndtBuild(e) { // two resolutions: coarse cells first (wide basin), then fine cells (accuracy)
@@ -92,7 +92,7 @@ H.eng('scanreg', {
     } else if (p.mode === 'csm') {
       // two passes: coarse exhaustive search, then fine search around the best coarse pose
       const fine = e.it > 0, init = { x: e.T.x, y: e.T.y, th: e.T.th }, st = fine ? p.res : p.res * 4, ast = (fine ? 0.5 : 2) * D, win = fine ? p.res * 4 : p.win, aw = fine ? 2 * D : p.awin * D;
-      const r = H.csm(e.G, e.src, init, win, aw, st, ast); e.resp = r; e.fit = r.s; e.T = { x: r.x, y: r.y, th: r.th }; if (fine) e.done = true; return { x: 0, y: 0, th: 0, csm: true };
+      const r = H.csm(e.G, e.src, init, win, aw, st, ast); if (!fine) { e.resp = r; e.cov = H.csmCov(r); } e.fit = r.s; e.T = { x: r.x, y: r.y, th: r.th }; if (fine) e.done = true; return { x: 0, y: 0, th: 0, csm: true };
     }
     if (!dT) return null; e.T = comp(dT, e.T);
     return dT;
@@ -116,15 +116,15 @@ H.eng('scanreg', {
     H.dPts(g, v, e.ref, g.c.ink, 1.7);
     const S = e.src.map(q => tfP(T, q)); c.strokeStyle = g.c.a('blue', 0.45); c.lineWidth = 1; c.beginPath(); for (const [i, j] of e.pairs) { c.moveTo(v.X(S[i][0]), v.Y(S[i][1])); c.lineTo(v.X(e.ref[j][0]), v.Y(e.ref[j][1])); } c.stroke();
     H.dPts(g, v, S, g.c.acc, 1.8);
-    const tb = e.truth; H.dRobot(g, v, { x: 0, y: 0, th: 0 }, g.c.ink, 0.12); H.dRobot(g, v, tb, g.c.a('ink', 0.5), 0.12, { fill: 'transparent' }); H.dRobot(g, v, T, g.c.acc, 0.1, { fill: 'transparent' });
+    const tb = e.truth; H.dRobot(g, v, { x: 0, y: 0, th: 0 }, g.c.ink, 0.12); H.dRobot(g, v, tb, g.c.a('ink', 0.5), 0.12, { fill: 'transparent' }); if (p.mode === 'csm' && e.cov) H.dEll(g, v, T.x, T.y, e.cov[0], e.cov[1], e.cov[2], g.c.plum, 2, g.c.a('plum', 0.12), 1.8); H.dRobot(g, v, T, g.c.acc, 0.1, { fill: 'transparent' });
     c.restore();
     const rr = H.rows(s, 2);
-    if (p.mode === 'csm' && e.resp && e.resp.resp) { const nt = e.resp.nt * 2 + 1, Rp = e.resp.resp; let mx = 0; for (const x of Rp) mx = max(mx, x); H.heat(g, rr[0], nt, nt, (i, j) => (Rp[i * nt + j] || 0) / (mx || 1), { title: 'Score over (x, y) at best angle' }); }
+    if (p.mode === 'csm' && e.resp && e.resp.resp) { const nt = e.resp.nt * 2 + 1, Rp = e.resp.resp; let mx = 0; for (const x of Rp) mx = max(mx, x); H.heat(g, rr[0], nt, nt, (i, j) => (Rp[(nt - 1 - i) * nt + j] || 0) / (mx || 1), { title: 'Score over (x, y) at best angle' }); }
     else H.plot(g, rr[0], [{ d: e.hist.map(h => h.r), c: 'blue' }], { title: 'Rotation error (°) per iteration', lo: 0, n: max(8, e.hist.length) });
     H.plot(g, rr[1], [{ d: e.hist.map(h => h.t * 100), c: 'acc' }], { title: 'Translation error (cm) per iteration', lo: 0, n: max(8, e.hist.length) });
   },
   stats(e) { const er = this.err(e); return [['Iteration', e.it], ['Translation error', (er.t * 100).toFixed(1) + ' cm'], ['Rotation error', er.r.toFixed(2) + '°'], [e.p.mode === 'ndt' ? 'Mean NDT score' : e.p.mode === 'csm' ? 'Match score' : 'Points matched', e.p.mode === 'ndt' || e.p.mode === 'csm' ? e.fit.toFixed(2) : (e.fit * 100).toFixed(0) + '%'], ['Time per iteration', e.ms.toFixed(1) + ' ms']]; },
-  leg: e => { const m = e && e.p.mode; const o = [['ink', 'Reference scan (fixed)', 's'], ['acc', 'Source scan at the current estimate', 's']]; if (m === 'ndt') o.push(['blue', 'NDT cells: mean and covariance', 'o']); else if (m === 'csm') o.push(['blue', 'Blurred lookup table', 's']); else o.push(['blue', 'Correspondences']); return o; },
+  leg: e => { const m = e && e.p.mode; const o = [['ink', 'Reference scan (fixed)', 's'], ['acc', 'Source scan at the current estimate', 's']]; if (m === 'ndt') o.push(['blue', 'NDT cells: mean and covariance', 'o']); else if (m === 'csm') o.push(['blue', 'Blurred lookup table', 's'], ['plum', '2σ covariance from the coarse scores', 'o']); else o.push(['blue', 'Correspondences']); return o; },
 });
 
 /* =============== Hector SLAM: scan-to-map Gauss–Newton on bilinear-interpolated multi-resolution grids =============== */

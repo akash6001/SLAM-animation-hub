@@ -68,7 +68,7 @@ H.eng('loc', {
   sim: true, P: { cols: 9, rows: 6, braid: 0.3, lm: 0.45, an: 1, sr: 0.08, sb: 3, maxR: 3, fov: 360, ms: 1, every: 2, ua: 0.5, ub: 2, uk: 0, mode: 'ekf' },
   init(e) {
     const s = e.sim.p; e.mu = [s.x + 0.05, s.y - 0.05, s.th + 0.03]; e.S = L.eye(3, 0.01); e.S[2][2] = 0.003; e.dr = { x: e.mu[0], y: e.mu[1], th: e.mu[2] };
-    e.est = []; e.drp = []; e.err = H.err(); e.eb = H.series(); e.th = H.series(); e.tb = H.series(); e.nees = []; e.obs = []; e.ms = 0; e.ld = H.series();
+    e.est = []; e.drp = []; e.err = H.err(); e.eb = H.series(); e.th = H.series(); e.tb = H.series(); e.nees = []; e.obs = []; e.ms = 0; e.ld = H.series(); e.gap = H.series(); e.ek = e.p.mode === 'ukf' ? { mu: e.mu.slice(), S: e.S.map(r => r.slice()), p: { mode: 'ekf' } } : null; // the UKF page runs an EKF on the same data for comparison
     if (e.p.mode === 'eif') { e.Om = L.inv(e.S); e.xi = L.mv(e.Om, e.mu); }
   },
   A(p) { const k = 0.02 * p.an; return [k, k * 0.2, k * 0.4, k * 1.2]; },
@@ -76,7 +76,7 @@ H.eng('loc', {
     const p = e.p, u = e.sim.step(), A = this.A(p), o = e.sim.odo(u, A), t0 = performance.now(), k2 = p.ms * p.ms;
     const M = [[k2 * (A[0] * o.v * o.v + A[1] * o.w * o.w) + 1e-6, 0], [0, k2 * (A[2] * o.v * o.v + A[3] * o.w * o.w) + 1e-6]];
     e.dr = H.motion(e.dr, o.v, o.w, o.dt);
-    if (p.mode === 'ukf') this.ukfPred(e, o, M); else {
+    if (p.mode === 'ukf') { this.ukfPred(e, o, M); const k = e.ek, { G, V } = motJ(k.mu, o); k.mu = fmov(k.mu, o); k.S = L.sym(L.add(L.mul(L.mul(G, k.S), L.T(G)), L.mul(L.mul(V, M), L.T(V)))); } else {
       if (p.mode === 'eif') { e.S = L.inv(e.Om); e.mu = L.mv(e.S, e.xi); e.mu[2] = H.wrap(e.mu[2]); }
       const { G, V } = motJ(e.mu, o); e.mu = fmov(e.mu, o); e.S = L.sym(L.add(L.mul(L.mul(G, e.S), L.T(G)), L.mul(L.mul(V, M), L.T(V))));
       if (p.mode === 'eif') { e.Om = L.inv(e.S); e.xi = L.mv(e.Om, e.mu); }
@@ -84,11 +84,12 @@ H.eng('loc', {
     if (e.t % p.every === 0) {
       e.obs = e.sim.lms(e.sim.p, p.maxR, p.fov * D, p.sr, p.sb * D);
       const Q = [[k2 * p.sr * p.sr, 0], [0, k2 * (p.sb * D) ** 2]];
-      for (const z of e.obs) { const l = e.w.lms[z.id]; if (p.mode === 'ukf') this.ukfUpd(e, z, l, Q); else this.upd(e, z, l, Q); }
+      for (const z of e.obs) { const l = e.w.lms[z.id]; if (p.mode === 'ukf') { this.ukfUpd(e, z, l, Q); this.upd(e.ek, z, l, Q); } else this.upd(e, z, l, Q); }
       if (p.mode === 'eif') { e.S = L.inv(e.Om); e.mu = L.mv(e.S, e.xi); e.mu[2] = H.wrap(e.mu[2]); }
     }
     e.ms = 0.9 * e.ms + 0.1 * (performance.now() - t0);
     const tp = e.sim.p, dx = e.mu[0] - tp.x, dy = e.mu[1] - tp.y, dth = H.wrap(e.mu[2] - tp.th);
+    if (e.ek) e.gap.push(100 * hypot(e.mu[0] - e.ek.mu[0], e.mu[1] - e.ek.mu[1]));
     e.err.push(hypot(dx, dy)); e.eb.push(2 * sqrt(e.S[0][0] + e.S[1][1])); e.th.push(dth / D); e.tb.push(2 * sqrt(e.S[2][2]) / D);
     try { const Si = L.inv(e.S), d = [dx, dy, dth]; let n = 0; for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) n += d[i] * Si[i][j] * d[j]; e.nees.push(n); if (e.nees.length > 300) e.nees.shift(); } catch (x) { /* ignore */ }
     if (p.mode === 'eif') { const dt3 = e.Om[0][0] * (e.Om[1][1] * e.Om[2][2] - e.Om[1][2] * e.Om[2][1]) - e.Om[0][1] * (e.Om[1][0] * e.Om[2][2] - e.Om[1][2] * e.Om[2][0]) + e.Om[0][2] * (e.Om[1][0] * e.Om[2][1] - e.Om[1][1] * e.Om[2][0]); e.ld.push(log(max(dt3, 1e-12)) / log(10)); }
@@ -127,14 +128,20 @@ H.eng('loc', {
     const mu = { x: e.mu[0], y: e.mu[1], th: e.mu[2] }, st = 2 * sqrt(e.S[2][2]);
     c.fillStyle = g.c.a('acc', 0.12); c.beginPath(); c.moveTo(v.X(mu.x), v.Y(mu.y)); c.arc(v.X(mu.x), v.Y(mu.y), 0.45 * v.s, mu.th - st, mu.th + st); c.closePath(); c.fill();
     H.dEll(g, v, mu.x, mu.y, e.S[0][0], e.S[0][1], e.S[1][1], g.c.acc, 2, g.c.a('acc', 0.12), 2); H.dRobot(g, v, mu, g.c.acc, 0.13, { fill: 'transparent' });
+    if (e.ek) { const k = e.ek; H.dEll(g, v, k.mu[0], k.mu[1], k.S[0][0], k.S[0][1], k.S[1][1], g.c.blue, 2, null, 1.5); H.dRobot(g, v, { x: k.mu[0], y: k.mu[1], th: k.mu[2] }, g.c.blue, 0.1, { fill: 'transparent' }); }
     if (e.p.mode === 'ukf' && e.sp) H.dPts(g, v, e.sp, g.c.plum, 2.2);
-    const rr = H.rows(s, 2);
+    const rr = H.rows(s, e.ek ? 3 : 2);
+    if (e.ek) { // the spread of the sigma points and the two ellipses are only a few pixels wide on the map
+      const b = H.box(g, rr[2], 'Magnified: sigma points and 2σ'), S = e.S, R = 3 * sqrt(max(S[0][0], S[1][1], 1e-6)), k = min(b.w, b.h) / 2 / R, z = { s: k, X: x => b.x + b.w / 2 + (x - mu.x) * k, Y: y => b.y + b.h / 2 - (y - mu.y) * k }, q = e.ek;
+      c.save(); c.beginPath(); c.rect(b.x, b.y, b.w, b.h); c.clip(); H.dEll(g, z, q.mu[0], q.mu[1], q.S[0][0], q.S[0][1], q.S[1][1], g.c.blue, 2, null, 1.6); H.dEll(g, z, mu.x, mu.y, S[0][0], S[0][1], S[1][1], g.c.acc, 2, g.c.a('acc', 0.1), 1.8); H.dPts(g, z, this.sig(e).X, g.c.plum, 3.4); c.restore(); H.text(g, `${(100 * R).toFixed(0)} cm`, b.x + b.w, b.y + b.h - 2, { sz: 11.5, col: g.c.mut, al: 'right' });
+    }
     H.plot(g, rr[0], [{ d: e.eb.d, c: 'line', w: 1.2 }, { d: e.err.e.d, c: 'acc' }], { title: 'Position error and 2σ bound (m)', lo: 0 });
     if (e.p.mode === 'eif') H.plot(g, rr[1], [{ d: e.ld.d, c: 'blue' }], { title: 'Information content log10 det Ω' });
+    else if (e.ek) H.plot(g, rr[1], [{ d: e.gap.d, c: 'blue' }], { title: 'UKF and EKF disagree by (cm)', lo: 0 });
     else H.plot(g, rr[1], [{ d: e.th.d, c: 'acc', band: [e.tb.d.map(x => -x), e.tb.d] }], { title: 'Heading error and ±2σ (deg)' });
   },
-  stats(e) { return [['Position error', (e.err.e.d.at(-1) * 100 || 0).toFixed(1) + ' cm'], ['Heading error', abs(e.th.d.at(-1) || 0).toFixed(1) + '°'], ['RMSE', (e.err.rmse() * 100).toFixed(1) + ' cm'], ['Mean NEES (ideal 3)', H.mean(e.nees).toFixed(2)], ['Filter time', e.ms.toFixed(2) + ' ms']]; },
-  leg: e => [['ink', 'True robot'], ['acc', 'Estimate, 2σ ellipse and heading fan'], ['mut', 'Odometry only', 'd'], ['blue', 'Landmarks seen', 's']].concat(e && e.p.mode === 'ukf' ? [['plum', 'Sigma points', 's']] : []),
+  stats(e) { const tp = e.sim.p; return [['Position error', (e.err.e.d.at(-1) * 100 || 0).toFixed(1) + ' cm'], ...(e.ek ? [['EKF on the same data', (100 * hypot(e.ek.mu[0] - tp.x, e.ek.mu[1] - tp.y)).toFixed(1) + ' cm']] : []), ['Heading error', abs(e.th.d.at(-1) || 0).toFixed(1) + '°'], ['RMSE', (e.err.rmse() * 100).toFixed(1) + ' cm'], ['Mean NEES (ideal 3)', H.mean(e.nees).toFixed(2)], ['Filter time', e.ms.toFixed(2) + ' ms']]; },
+  leg: e => [['ink', 'True robot'], ['acc', 'Estimate, 2σ ellipse and heading fan'], ['mut', 'Odometry only', 'd'], ['blue', 'Landmarks seen', 's']].concat(e && e.p.mode === 'ukf' ? [['plum', 'Sigma points', 's'], ['blue', 'EKF on the same data, 2σ', 'o']] : []),
 });
 
 /* =============== histogram (Markov) grid localisation =============== */
