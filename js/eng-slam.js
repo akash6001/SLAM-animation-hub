@@ -80,19 +80,22 @@ H.lookup = (pts, res, pad = 0.5, sg = 1.5) => {
   return G;
 };
 H.csm = (G, pts, init, win, awin, step, astep) => {
-  let best = { s: -1, x: init.x, y: init.y, th: init.th }; const nt = Math.round(win / step), na = Math.round(awin / astep), n = pts.length || 1, d = G.d, nx = G.nx, ny = G.ny, res = G.res, resp = [];
+  let best = { s: -1, x: init.x, y: init.y, th: init.th }; const nt = Math.round(win / step), na = Math.round(awin / astep), n = pts.length || 1, d = G.d, nx = G.nx, ny = G.ny, res = G.res; let resp = [];
   for (let ia = -na; ia <= na; ia++) {
-    const th = init.th + ia * astep, c = cos(th), s = sin(th), rx = new Float64Array(pts.length), ry = new Float64Array(pts.length);
+    const cur = []; let won = false; const th = init.th + ia * astep, c = cos(th), s = sin(th), rx = new Float64Array(pts.length), ry = new Float64Array(pts.length);
     for (let k = 0; k < pts.length; k++) { rx[k] = c * pts[k][0] - s * pts[k][1]; ry[k] = s * pts[k][0] + c * pts[k][1]; }
     for (let iy = -nt; iy <= nt; iy++) for (let ix = -nt; ix <= nt; ix++) {
       const tx = init.x + ix * step - G.x0, ty = init.y + iy * step - G.y0; let sc = 0;
       for (let k = 0; k < pts.length; k++) { const i = floor((rx[k] + tx) / res), j = floor((ry[k] + ty) / res); if (i >= 0 && j >= 0 && i < nx && j < ny) sc += d[j * nx + i]; }
-      sc /= n; if (ia === 0) resp.push(sc); if (sc > best.s) best = { s: sc, x: init.x + ix * step, y: init.y + iy * step, th };
+      sc /= n; cur.push(sc); if (sc > best.s) { best = { s: sc, x: init.x + ix * step, y: init.y + iy * step, th }; won = true; }
     }
+    if (won) resp = cur; // the response surface at the best angle so far
   }
-  best.resp = resp; best.nt = nt; return best;
+  best.resp = resp; best.nt = nt; best.step = step; best.cx = init.x; best.cy = init.y; return best;
 };
-H.match = (G, pts, init, win, awin, res) => { const a = H.csm(G, pts, init, win, awin, res * 1.5, 1.5 * D), b = H.csm(G, pts, a, res * 1.5, 1.5 * D, res * 0.5, 0.5 * D); b.resp = a.resp; b.nt = a.nt; return b; };
+H.match = (G, pts, init, win, awin, res) => { const a = H.csm(G, pts, init, win, awin, res * 1.5, 1.5 * D), b = H.csm(G, pts, a, res * 1.5, 1.5 * D, res * 0.5, 0.5 * D); b.resp = a.resp; b.nt = a.nt; b.step = a.step; b.cx = a.cx; b.cy = a.cy; return b; };
+// positional covariance from the response surface, using candidates scoring within 0.1 of the best (Karto's rule)
+H.csmCov = m => { const R = m.resp, w = 2 * m.nt + 1, s0 = max(...R) - 0.1; let s = 0, ux = 0, uy = 0, xx = 0, xy = 0, yy = 0; for (let j = 0; j < w; j++) for (let i = 0; i < w; i++) { const v = R[j * w + i]; if (v < s0 || v <= 0) continue; const x = (i - m.nt) * m.step, y = (j - m.nt) * m.step; s += v; ux += v * x; uy += v * y; xx += v * x * x; xy += v * x * y; yy += v * y * y; } if (!s) return null; ux /= s; uy /= s; const q = m.step * m.step / 12; return [xx / s - ux * ux + q, xy / s - ux * uy, yy / s - uy * uy + q]; };
 H.scanPts = (sc, every = 1, maxR) => { const o = []; for (let i = 0; i < sc.z.length; i += every) { const z = sc.z[i]; if (z < (maxR ?? sc.maxR)) o.push([z * cos(sc.a[i]), z * sin(sc.a[i])]); } return o; };
 H.xf = (p, pts) => pts.map(q => H.tf(p, q[0], q[1]));
 
@@ -262,27 +265,45 @@ H.eng('gridslam', {
     const p = e.p, w = e.w, s = e.sim.p, G0 = new H.Grid(w.w + 1, w.h + 1, p.res, -0.5, -0.5); e.P = []; e.gen = []; e.nid = 0;
     const root = { id: e.nid++, par: null, x: s.x, y: s.y, gen: 0, upd: 0 };
     for (let i = 0; i < p.n; i++) e.P.push({ x: s.x, y: s.y, th: s.th, w: 1 / p.n, G: G0.clone(), nd: root });
-    e.gen.push([root]); e.err = H.err(); e.neffS = H.series(); e.neff = 1; e.res = 0; e.ms = 0; e.scan = null; e.best = e.P[0]; e.cells = 0;
+    e.gen.push([root]); e.err = H.err(); e.neffS = H.series(); e.neff = 1; e.res = 0; e.ms = 0; e.scan = null; e.best = e.P[0]; e.dpS = 0;
+    e.root = { par: null, kids: new Set(), c: null }; for (const P of e.P) P.s = e.root; // DP-SLAM store: the root is the shared map, every other node holds only the cells changed below it
   },
   score(G, x, y, th, pts) { let s = 0; const c = cos(th), sn = sin(th); for (const q of pts) { const l = G.at(x + c * q[0] - sn * q[1], y + sn * q[0] + c * q[1], 0); s += log(0.08 + 0.92 / (1 + exp(-l))); } return s; },
   step(e) {
     const p = e.p, r = e.r, u = e.sim.step(), k = 0.02 * p.an, A = [k, k * 0.2, k * 0.4, k * 1.2], o = e.sim.odo(u, A);
     for (const P of e.P) { const v = o.v + r.n(sqrt(A[0] * o.v * o.v + A[1] * o.w * o.w) + 0.002), w = o.w + r.n(sqrt(A[2] * o.v * o.v + A[3] * o.w * o.w) + 0.005), h = P.th + w * o.dt / 2; P.x += v * o.dt * cos(h); P.y += v * o.dt * sin(h); P.th = H.wrap(P.th + w * o.dt); }
     if (e.t % p.every) return;
+    for (const P of e.P) P.pre = [P.x, P.y]; // the motion-model sample, before scan matching
     const t0 = performance.now(), sc = e.scan = e.sim.scan(e.sim.p, p.beams, TAU, p.maxR, 0.02), pts = H.scanPts(sc, 2); const first = e.t < 2;
     const lws = [];
     for (const P of e.P) {
       if (p.prop && !first) { let st = [0.06, 0.06, 2.5 * D], best = this.score(P.G, P.x, P.y, P.th, pts); for (let lev = 0; lev < 4; lev++) { let imp = true, it = 0; while (imp && it++ < 6) { imp = false; for (const [dx, dy, dt] of [[st[0], 0, 0], [-st[0], 0, 0], [0, st[1], 0], [0, -st[1], 0], [0, 0, st[2]], [0, 0, -st[2]]]) { const s2 = this.score(P.G, P.x + dx, P.y + dy, P.th + dt, pts); if (s2 > best) { best = s2; P.x += dx; P.y += dy; P.th = H.wrap(P.th + dt); imp = true; } } } st = st.map(x => x / 2); } P.x += r.n(0.01); P.y += r.n(0.01); P.th += r.n(0.4 * D); }
+      P.post = [P.x, P.y];
       lws.push(first ? 0 : 0.5 * this.score(P.G, P.x, P.y, P.th, pts));
     }
     const mx = max(...lws); let tot = 0; e.P.forEach((P, i) => { P.w *= exp(lws[i] - mx); tot += P.w; }); e.P.forEach(P => P.w /= tot);
     e.neff = 1 / e.P.reduce((a, P) => a + P.w * P.w, 0) / e.P.length; e.neffS.push(e.neff * 100);
     // ancestry: one node per particle per update
     const g2 = e.P.map(P => (P.nd = { id: e.nid++, par: P.nd, x: P.x, y: P.y, gen: e.gen.length, upd: 0 })); e.gen.push(g2); if (e.gen.length > 60) e.gen.shift();
-    if (e.neff < p.neff) { const N = e.P.length, out = [], used = new Set(); let uu = r() / N, c = e.P[0].w, i = 0; for (let j = 0; j < N; j++) { while (uu > c && i < N - 1) { i++; c += e.P[i].w; } const s = e.P[i]; out.push({ x: s.x, y: s.y, th: s.th, w: 1 / N, G: used.has(i) ? s.G.clone() : s.G, nd: s.nd }); used.add(i); uu += 1 / N; } e.P = out; e.res++; }
-    let cells = 0; for (const P of e.P) { const before = P.G.ver; P.G.insert(P, sc, -0.4, 0.9, -4, 4); }
-    cells = sc.z.length * p.maxR / p.res * 0.6; e.cells = cells; for (const n of g2) n.upd = cells;
+    if (e.neff < p.neff) { const N = e.P.length, out = [], used = new Set(); let uu = r() / N, c = e.P[0].w, i = 0; for (let j = 0; j < N; j++) { while (uu > c && i < N - 1) { i++; c += e.P[i].w; } const s = e.P[i]; out.push({ x: s.x, y: s.y, th: s.th, w: 1 / N, G: used.has(i) ? s.G.clone() : s.G, nd: s.nd, s: s.s, pre: s.pre, post: s.post }); used.add(i); uu += 1 / N; } e.cloud = e.P.map(P => [P.pre, P.post]); e.P = out; e.res++; } else e.cloud = e.P.map(P => [P.pre, P.post]);
+    e.tru = [e.sim.p.x, e.sim.p.y];
+    for (const P of e.P) P.G.insert(P, sc, -0.4, 0.9, -4, 4);
+    if (p.mode === 'dp') this.store(e);
     e.best = e.P.reduce((a, P) => P.w > a.w ? P : a, e.P[0]); e.err.push(hypot(e.best.x - e.sim.p.x, e.best.y - e.sim.p.y)); e.ms = 0.8 * e.ms + 0.2 * (performance.now() - t0);
+  },
+  // DP-SLAM bookkeeping, as in the paper: dead branches are deleted, a node left with one child absorbs it, and each
+  // particle records the cells its scan changed in a node of its own. The storage bar counts these cells.
+  store(e) {
+    const live = new Set(e.P.map(P => P.s)), st = [e.root], order = [];
+    while (st.length) { const n = st.pop(); order.push(n); for (const q of n.kids) st.push(q); }
+    for (let i = order.length - 1; i > 0; i--) { const n = order[i]; if (!n.kids.size && !live.has(n)) n.par.kids.delete(n); }
+    for (let i = order.length - 1; i >= 0; i--) { const n = order[i]; if (n.kids.size !== 1 || live.has(n)) continue; const q = [...n.kids][0]; if (n.c) for (const k of q.c) n.c.add(k); n.kids = q.kids; for (const m of n.kids) m.par = n; for (const P of e.P) if (P.s === q) P.s = n; }
+    const sharers = new Map(); for (const P of e.P) sharers.set(P.s, (sharers.get(P.s) || 0) + 1);
+    for (const P of e.P) {
+      if (P.s === e.root ? e.P.length > 1 : sharers.get(P.s) > 1) { const n = { par: P.s, kids: new Set(), c: new Set() }; P.s.kids.add(n); P.s = n; }
+      if (!P.s.c) continue; const G = P.G, sh = G._sn * 2, a = G._st, c = P.s.c; for (let k = 0; k < a.length; k++) if (a[k] === sh || a[k] === sh + 1) c.add(k);
+    }
+    let S = e.P[0].G.d.length; const q = [...e.root.kids]; while (q.length) { const n = q.pop(); S += n.c.size; for (const m of n.kids) q.push(m); } e.dpS = S;
   },
   mrca(e) { let cur = new Set(e.P.map(P => P.nd)), cnt = 0, depth = 0; while (cur.size > 1 && depth < 400) { cnt += cur.size; const nx = new Set(); for (const n of cur) if (n.par) nx.add(n.par); if (!nx.size) break; cur = nx; depth++; } return { cnt, depth }; },
   alive(e) { const set = new Set(); for (const P of e.P) { let n = P.nd, k = 0; while (n && k++ < 200) { if (set.has(n.id)) break; set.add(n.id); n = n.par; } } return set; },
@@ -291,20 +312,24 @@ H.eng('gridslam', {
     H.dGrid(g, v, b.G, H.occFn(g));
     H.dPath(g, v, e.sim.traj.slice(-600), g.c.a('ink', 0.35), 1.2);
     const pts = []; let nd = b.nd, k = 0; while (nd && k++ < 1500) { pts.push(nd); nd = nd.par; } H.dPath(g, v, pts, g.c.acc, 1.8);
+    if (e.p.mode === 'dp') { const G = b.G, cs = G.res * v.s, own = new Set(); for (let n = b.s; n && n.c; n = n.par) for (const q of n.c) own.add(q); c.fillStyle = g.c.a('gold', 0.3); for (const q of own) c.fillRect(v.X(G.x0 + (q % G.nx + 0.5) * G.res) - cs / 2, v.Y(G.y0 + (((q / G.nx) | 0) + 0.5) * G.res) - cs / 2, cs, cs); }
     if (e.scan) H.dScan(g, v, b, e.scan, g.c.blue, false, 0.2, 1.4);
     c.fillStyle = g.c.acc; for (const P of e.P) c.fillRect(v.X(P.x) - 2, v.Y(P.y) - 2, 4, 4);
     H.dRobot(g, v, e.sim.p, g.c.ink, 0.13); H.dRobot(g, v, b, g.c.acc, 0.11, { fill: 'transparent' });
-    const rr = H.rows(s, 2);
+    const rr = H.rows(s, e.p.mode === 'dp' ? 2 : 3);
     if (e.p.mode === 'dp') {
       const bx = H.box(g, rr[0], 'Particle ancestry tree (time →)'), al = this.alive(e), G = e.gen, ng = G.length; const X = i => bx.x + bx.w * i / max(1, ng - 1), Y = (j, n) => bx.y + bx.h * (j + 0.5) / n;
       const pos = new Map(); G.forEach((row, i) => row.forEach((n2, j) => pos.set(n2.id, [X(i), Y(j, row.length)])));
       c.lineWidth = 1.2; G.forEach((row, i) => { if (!i) return; row.forEach(n2 => { const a = pos.get(n2.id), q = n2.par && pos.get(n2.par.id); if (!a || !q) return; c.strokeStyle = al.has(n2.id) ? g.c.acc : g.c.a('mut', 0.25); c.beginPath(); c.moveTo(q[0], q[1]); c.lineTo(a[0], a[1]); c.stroke(); }); });
-      const rows2 = H.rows(rr[1], 1); H.box(g, rows2[0], 'Map storage'); const mr = this.mrca(e), dpS = mr.cnt * e.cells + b.G.d.length, fullS = e.P.length * b.G.d.length; const bb = { x: rows2[0].x + 12, y: rows2[0].y + 34, w: rows2[0].w - 24 };
-      [['RBPF (a grid per particle)', fullS, 'ink'], ['DP-SLAM (shared tree)', dpS, 'acc']].forEach(([l, val, col], i) => { const y = bb.y + i * 46, ww = bb.w * min(1, val / max(fullS, dpS)); c.fillStyle = g.c[col]; c.fillRect(bb.x, y + 16, max(2, ww), 12); H.text(g, `${l}: ${Math.round(val / 1000)}k cells`, bb.x, y + 10, { sz: 12.5, col: g.c.mut }); });
-    } else { H.plot(g, rr[0], [{ d: e.neffS.d, c: 'blue' }], { title: 'Effective sample size (%)', lo: 0, hi: 100 }); H.plot(g, rr[1], [{ d: e.err.e.d, c: 'acc' }], { title: 'Best particle pose error (m)', lo: 0 }); }
+      const rows2 = H.rows(rr[1], 1); H.box(g, rows2[0], 'Map storage'); const dpS = e.dpS, fullS = e.P.length * b.G.d.length; const bb = { x: rows2[0].x + 12, y: rows2[0].y + 34, w: rows2[0].w - 24 };
+      [['RBPF (a grid per particle)', fullS, 'ink'], ['DP-SLAM (shared tree)', dpS, 'acc']].forEach(([l, val, col], i) => { const y = bb.y + i * 46, ww = bb.w * min(1, val / max(fullS, dpS)); c.fillStyle = g.c[col]; c.fillRect(bb.x, y + 16, max(2, ww), 12); H.text(g, `${l}: ${val < 1e5 ? (val / 1000).toFixed(1) : Math.round(val / 1000)}k cells`, bb.x, y + 10, { sz: 12.5, col: g.c.mut }); });
+    } else { H.plot(g, rr[0], [{ d: e.neffS.d, c: 'blue' }], { title: 'Effective sample size (%)', lo: 0, hi: 100 }); H.plot(g, rr[1], [{ d: e.err.e.d, c: 'acc' }], { title: 'Best particle pose error (m)', lo: 0 });
+      const bx = H.box(g, rr[2], 'Proposal, magnified'), C = e.cloud || []; if (C.length && e.tru) { const T = e.tru, R = 0.15, k = min(bx.w, bx.h) / 2 / R, cx = bx.x + bx.w / 2, cy = bx.y + bx.h / 2; c.save(); c.beginPath(); c.rect(bx.x, bx.y, bx.w, bx.h); c.clip(); const at = q => [cx + (q[0] - T[0]) * k, cy - (q[1] - T[1]) * k];
+        for (const [a, q] of C) { const A = at(a), Q = at(q || a); c.strokeStyle = g.c.a('mut', 0.35); c.lineWidth = 1; c.beginPath(); c.moveTo(A[0], A[1]); c.lineTo(Q[0], Q[1]); c.stroke(); c.fillStyle = g.c.mut; c.fillRect(A[0] - 1.5, A[1] - 1.5, 3, 3); }
+        c.fillStyle = g.c.acc; for (const [a, q] of C) { const Q = at(q || a); c.beginPath(); c.arc(Q[0], Q[1], 2.6, 0, TAU); c.fill(); } c.strokeStyle = g.c.ink; c.lineWidth = 1.6; c.beginPath(); c.moveTo(cx - 6, cy); c.lineTo(cx + 6, cy); c.moveTo(cx, cy - 6); c.lineTo(cx, cy + 6); c.stroke(); c.restore(); } }
   },
   stats(e) { const o = [['Particles', e.P.length], ['Neff', (e.neff * 100).toFixed(0) + '%'], ['Resamplings', e.res], ['Pose error', ((e.err.e.d.at(-1) || 0) * 100).toFixed(0) + ' cm'], ['Update time', e.ms.toFixed(0) + ' ms']]; if (e.p.mode === 'dp') o.splice(3, 0, ['Generations to common ancestor', this.mrca(e).depth]); return o; },
-  leg: [['ink', 'Occupied cells (best particle) and true robot'], ['acc', 'Particles and best particle’s path'], ['blue', 'Current scan']],
+  leg: e => [['ink', 'Occupied cells (best particle) and true robot'], ['acc', 'Particles and best particle’s path'], ['blue', 'Current scan'], e && e.p.mode === 'dp' ? ['gold', 'Cells of this map not shared by every particle', 's'] : ['mut', 'Box: odometry samples; orange, after scan matching; cross, truth', 's']],
 });
 
 /* =============== pose-graph optimisation and iSAM-style incremental smoothing =============== */
@@ -487,7 +512,7 @@ H.eng('lidarslam', {
     if (p.mode === 'toolbox') { c.strokeStyle = g.c.a('red', 0.6); for (const n of e.N) if (n.gone) { const q = G.p[n.id]; c.beginPath(); c.moveTo(v.X(q.x) - 3, v.Y(q.y) - 3); c.lineTo(v.X(q.x) + 3, v.Y(q.y) + 3); c.stroke(); } }
     H.dRobot(g, v, e.sim.p, g.c.ink, 0.13); if (e.flash) H.text(g, e.flashTxt || 'Loop closed: graph re-optimised', m.x + 12, m.y + 22, { col: g.c.teal, w: 600 });
     const rr = H.rows(s, 2);
-    if (e.resp && e.resp.resp) { const nt = e.resp.nt * 2 + 1, R = e.resp.resp; let mx = 0; for (const x of R) mx = max(mx, x); H.heat(g, rr[0], nt, nt, (i, j) => (R[i * nt + j] || 0) / (mx || 1), { title: 'Scan-match response' }); }
+    if (e.resp && e.resp.resp) { const nt = e.resp.nt * 2 + 1, R = e.resp.resp; let mx = 0; for (const x of R) mx = max(mx, x); H.heat(g, rr[0], nt, nt, (i, j) => (R[(nt - 1 - i) * nt + j] || 0) / (mx || 1), { title: 'Scan-match response' }); }
     H.plot(g, rr[1], [{ d: e.err.e.d, c: 'acc' }], { title: 'Pose error at new nodes (m)', lo: 0 });
   },
   stats(e) { const p = e.p, o = [['Nodes', e.N.length], ['Loops accepted / tried', `${e.lc} / ${e.lcTry}`], ['Pose error', ((e.err.e.d.at(-1) || 0) * 100).toFixed(0) + ' cm'], ['Match time', e.ms.toFixed(1) + ' ms']]; if (p.mode === 'carto') o.splice(1, 0, ['Submaps', floor(e.N.length / p.sub) + 1]); if (p.mode === 'toolbox') o.splice(1, 0, ['Pruned scans', e.pruned]); if (p.mode === 'rtab') o.splice(1, 0, ['In long-term memory', e.N.filter(n => n.mem === 'ltm').length]); return o; },
@@ -496,8 +521,8 @@ H.eng('lidarslam', {
 
 /* =============== loop closure and place recognition =============== */
 H.eng('loop', {
-  sim: true, P: { cols: 8, rows: 6, braid: 0.4, an: 1.8, kd: 0.4, thr: 0.85, gap: 25, gate: 2, verify: true, vthr: 0.5, kern: 'cauchy', desc: 'sc', rings: 6, sect: 24, voc: 64, tfidf: true, K: 8, app: 0.2, cons: 1 },
-  init(e) { e.g = new PG(); e.K = []; e.dr = { ...e.sim.p }; e.last = { ...e.sim.p }; e.tp = 0; e.fp = 0; e.fn = 0; e.rej = 0; e.flash = 0; e.df = {}; e.streak = 0; e.vlC = null; this.key(e, true); },
+  sim: true, P: { cols: 8, rows: 6, braid: 0.4, an: 1.8, kd: 0.4, thr: 0.85, gap: 16, gate: 2, verify: true, vthr: 0.5, kern: 'cauchy', desc: 'sc', rings: 6, sect: 24, voc: 64, tfidf: true, K: 8, app: 0.2, cons: 1 },
+  init(e) { e.g = new PG(); e.K = []; e.dr = { ...e.sim.p }; e.last = { ...e.sim.p }; e.tp = 0; e.fp = 0; e.fn = 0; e.rej = 0; e.flash = 0; e.df = {}; e.streak = 0; e.vlC = null; e.hT = new Float64Array(26); e.hF = new Float64Array(26); this.key(e, true); },
   descr(e, sc) {
     const p = e.p;
     if (p.desc === 'sc') { const R = p.rings, S = p.sect, M = new Float64Array(R * S); for (let i = 0; i < sc.z.length; i++) { const z = sc.z[i]; if (!(z < sc.maxR)) continue; const r = min(R - 1, floor(z / sc.maxR * R)), s = floor(((sc.a[i] + PI) / TAU) * S) % S; M[r * S + s] = max(M[r * S + s], z); } return { M, R, S }; }
@@ -523,6 +548,7 @@ H.eng('loop', {
     for (const q of e.K) k.row.push(q === k ? 1 : this.sim2(e, k.ds, q.ds).s);
     // detection
     let best = null; for (const q of e.K) { if (q.id > id - p.gap) continue; if (p.gate > 0 && hypot(g.p[q.id].x - pose.x, g.p[q.id].y - pose.y) > p.gate) continue; const s2 = k.row[q.id]; if (s2 > p.thr && (!best || s2 > best.s)) best = { q, s: s2 }; }
+    for (const q of e.K) if (q.id <= id - p.gap) { const b = min(25, floor(max(0, k.row[q.id]) * 25)); (hypot(q.truth.x - k.truth.x, q.truth.y - k.truth.y) < 0.5 ? e.hT : e.hF)[b]++; }
     const truthNear = e.K.some(q => q.id < id - p.gap && hypot(q.truth.x - k.truth.x, q.truth.y - k.truth.y) < 0.5);
     e.streak = best ? e.streak + 1 : 0;
     if (best && e.streak >= p.cons) {
@@ -539,13 +565,21 @@ H.eng('loop', {
     const { m, s } = H.lay(g, 0.36), w = e.w, v = e.v = H.view(m, -0.5, -0.5, w.w + 0.5, w.h + 0.5), c = g.ctx, G = e.g;
     H.dMaze(g, v, w, { a: 0.2 }); H.dPath(g, v, e.K.map(k => k.truth), g.c.a('ink', 0.5), 1.2);
     for (const ed of G.e) if (ed.lc) { const a = G.p[ed.i], b = G.p[ed.j]; c.strokeStyle = ed.out ? g.c.a('red', 0.3 + 0.7 * ed.wr) : g.c.a('teal', 0.4 + 0.6 * ed.wr); c.lineWidth = 1.8; c.setLineDash(ed.out ? [4, 3] : []); c.beginPath(); c.moveTo(v.X(a.x), v.Y(a.y)); c.lineTo(v.X(b.x), v.Y(b.y)); c.stroke(); } c.setLineDash([]);
-    H.dPath(g, v, G.p, g.c.acc, 1.8); H.dRobot(g, v, e.sim.p, g.c.ink, 0.13); if (e.flash) H.text(g, 'Loop detected, graph re-optimised', m.x + 12, m.y + 22, { col: g.c.teal, w: 600 });
+    H.dPath(g, v, G.p, g.c.acc, 1.8);
+    if (e.p.desc === 'sc' && !e.p.pr && e.K.length) { // the polar bins of the latest descriptor, drawn around the place they describe
+      const K = e.K.at(-1), { M, R, S } = K.ds, q = K.truth, mr = 3.5; for (let i = 0; i < R; i++) for (let j = 0; j < S; j++) { const x = M[i * S + j]; if (!x) continue; const a0 = q.th - PI + j * TAU / S, a1 = a0 + TAU / S; c.fillStyle = g.c.a('blue', 0.12 + 0.38 * x / mr); c.beginPath(); c.arc(v.X(q.x), v.Y(q.y), mr * v.s * (i + 1) / R, -a0, -a1, true); c.arc(v.X(q.x), v.Y(q.y), mr * v.s * i / R, -a1, -a0, false); c.fill(); }
+      c.strokeStyle = g.c.a('blue', 0.18); c.lineWidth = 1; for (let i = 1; i <= R; i++) { c.beginPath(); c.arc(v.X(q.x), v.Y(q.y), mr * v.s * i / R, 0, TAU); c.stroke(); } }
+    H.dRobot(g, v, e.sim.p, g.c.ink, 0.13); if (e.flash) H.text(g, 'Loop detected, graph re-optimised', m.x + 12, m.y + 22, { col: g.c.teal, w: 600 });
     const rr = H.rows(s, 2), n = e.K.length, hb = H.heat(g, rr[0], n, n, (i, j) => j <= i ? H.clamp((e.K[i].row[j] - 0.55) / 0.4, 0, 1) : null, { title: 'Similarity: now (rows) × past' });
     for (const k of e.K) if (k.det) { c.strokeStyle = k.det.ok ? g.c.teal : g.c.red; c.lineWidth = 2; c.strokeRect(hb.ox + k.det.j * hb.cs - 2, hb.oy + k.id * hb.cs - 2, hb.cs + 4, hb.cs + 4); }
-    const last = e.K[n - 1]; if (e.p.desc === 'sc' && last) { const { M, R, S } = last.ds; let mx = 0; for (const x of M) mx = max(mx, x); H.heat(g, rr[1], R, S, (i, j) => M[i * S + j] / (mx || 1), { title: 'Current Scan Context', col: 'blue' }); }
+    const last = e.K[n - 1]; if (e.p.pr) { // the loop closure page: how well does the descriptor separate revisits from look-alikes, and where does the threshold cut?
+      const b = H.box(g, rr[1], 'Similarity: same place / other places'), sT = e.hT.reduce((a, x) => a + x, 0) || 1, sF = e.hF.reduce((a, x) => a + x, 0) || 1, mx = max(...e.hT.map(x => x / sT), ...e.hF.map(x => x / sF), 1e-9), lo = 0.3, X = q => b.x + b.w * (q - lo) / (1 - lo), y0 = b.y + b.h - 14, hh = b.h - 18;
+      for (const [d, sm, col] of [[e.hF, sF, 'red'], [e.hT, sT, 'teal']]) { c.fillStyle = g.c.a(col, 0.45); for (let i = 0; i < 25; i++) { const x0 = max(b.x, X(i / 25)), x1 = X((i + 1) / 25); if (x1 <= b.x || !d[i]) continue; const h2 = hh * d[i] / sm / mx; c.fillRect(x0, y0 - h2, x1 - x0 - 1, h2); } }
+      H.mLine(g, X(e.p.thr), b.y, X(e.p.thr), y0, g.c.ink, 1.5, [4, 3]); H.text(g, '0.3', b.x, b.y + b.h, { sz: 11.5, col: g.c.mut }); H.text(g, '1', b.x + b.w, b.y + b.h, { sz: 11.5, col: g.c.mut, al: 'right' });
+    } else if (e.p.desc === 'sc' && last) { const { M, R, S } = last.ds; let mx = 0; for (const x of M) mx = max(mx, x); H.heat(g, rr[1], R, S, (i, j) => M[i * S + j] / (mx || 1), { title: 'Current Scan Context', col: 'blue' }); }
     else if (last) { const vv = e.p.desc === 'bow' ? last.ds.v : last.ds.V, b = H.box(g, rr[1], e.p.desc === 'bow' ? 'Current word histogram' : 'Current VLAD vector'), nn = vv.length, mx = max(...vv.map(abs), 1e-9), bw = b.w / nn; for (let i = 0; i < nn; i++) { const hh = b.h / 2 * vv[i] / mx; c.fillStyle = g.c.blue; c.fillRect(b.x + i * bw, b.y + b.h / 2 - max(0, hh), max(1, bw - 1), abs(hh)); } }
   },
-  stats(e) { const P = e.tp + e.fp; return [['Keyframes', e.K.length], ['True loops found', e.tp], ['False loops accepted', e.fp], ['Rejected by check', e.rej], ['Precision', P ? (100 * e.tp / P).toFixed(0) + '%' : '–']]; },
-  leg: [['ink', 'True path'], ['acc', 'Optimised pose graph'], ['teal', 'Correct loop closures'], ['red', 'Wrong loop closures', 'd']],
+  stats(e) { const P = e.tp + e.fp; return [['Keyframes', e.K.length], ['True loops found', e.tp], ['False loops accepted', e.fp], ['Rejected by check', e.rej], ['Precision', P ? (100 * e.tp / P).toFixed(0) + '%' : '–'], ['Recall', e.tp + e.fn ? (100 * e.tp / (e.tp + e.fn)).toFixed(0) + '%' : '–']]; },
+  leg: e => [['ink', 'True path'], ['acc', 'Optimised pose graph'], ['teal', 'Correct loop closures'], ['red', 'Wrong loop closures', 'd']].concat(e && e.p.desc === 'sc' && !e.p.pr ? [['blue', 'Polar bins of the latest descriptor (darker: farther)', 's']] : e && e.p.pr ? [['mut', 'Dashed line in the lower chart: detection threshold', 'd']] : []),
 });
 })();

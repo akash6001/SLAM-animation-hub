@@ -109,22 +109,22 @@ H.BA = BA;
 /* ======================= feature-based visual (and visual-inertial) SLAM ======================= */
 const MODES = {
   orb: { fe: 'desc', lc: true, vio: false, map: 'local' }, ptam: { fe: 'desc', lc: false, vio: false, map: 'global' }, vo: { fe: 'desc', lc: false, vio: false, map: 'vo' },
-  vins: { fe: 'klt', lc: true, vio: true, map: 'local' }, okvis: { fe: 'desc', lc: false, vio: true, map: 'local' }, basalt: { fe: 'klt', lc: false, vio: true, map: 'local' },
-  kimera: { fe: 'klt', lc: true, vio: true, map: 'local', mesh: true },
+  vins: { fe: 'klt', lc: true, vio: true, map: 'local' }, okvis: { fe: 'desc', lc: false, vio: true, map: 'local' }, basalt: { fe: 'klt', lc: false, vio: true, map: 'local', nfr: true },
+  kimera: { fe: 'klt', lc: true, vio: true, map: 'local', mesh: true, pcm: true },
 };
 const GONE = Object.freeze({ id: -1, fid: -1, X: Object.freeze([0, 0]), kf0: -1, dead: true, far: false, bad: false }); // placeholder for a pruned VO landmark
 H.eng('vslam', {
   sim: true,
-  P: { cols: 7, rows: 6, braid: 0.4, feat: 24, fov: 100, maxR: 4, px: 0.7, out: 0.02, cam: 'stereo', base: 0.12, far: 99, win: 7, kfn: 6, kfd: 0.35, kfa: 20, gate: 20, par: 2, lc: true, lcn: 7, imu: true, marg: true, gn: 0.5, an: 0.05, bg: 2, speed: 0.5, wmax: 1, ba: true, baEvery: 3, ref: 'kf', mode: 'orb' },
+  P: { cols: 7, rows: 6, braid: 0.4, feat: 24, fov: 100, maxR: 4, px: 0.7, out: 0.02, cam: 'stereo', base: 0.12, far: 99, win: 7, kfn: 6, kfd: 0.35, kfa: 20, gate: 20, par: 2, lc: true, lcn: 7, lcw: 0.3, imu: true, marg: true, gn: 0.5, an: 0.05, bg: 2, speed: 0.5, wmax: 1, ba: true, baEvery: 3, ref: 'kf', mode: 'orb' },
   init(e) {
     const p = e.p, M = MODES[p.mode] || MODES.orb; e.M = M; e.vio = M.vio && p.imu !== false; e.f = (NPX / 2) / Math.tan(p.fov * D / 2); e.n = NPX; e.sim.wmax = p.wmax;
-    e.b = p.cam === 'stereo' ? p.base : 0; e.kfs = []; e.lms = []; e.byFid = new Map(); e.hist = new Map(); e.pend = new Map(); e.prior = null; e.err = H.err(); e.ms = 0; e.baN = 0; e.lc = 0; e.lcE = []; e.lcLog = []; e.lcFlash = 0; e.lost = 0; e.tracked = 0; e.lastObs = new Set(); e.scale = H.series(); e.bgS = H.series(); e.trk = H.series(); e.baT = H.series(); e.marg = 0;
+    e.b = p.cam === 'stereo' ? p.base : 0; e.kfs = []; e.lms = []; e.byFid = new Map(); e.hist = new Map(); e.pend = new Map(); e.prior = null; e.err = H.err(); e.ms = 0; e.baN = 0; e.lc = 0; e.lcE = []; e.lcLog = []; e.lcFlash = 0; e.lost = 0; e.tracked = 0; e.lastObs = new Set(); e.scale = H.series(); e.bgS = H.series(); e.trk = H.series(); e.baT = H.series(); e.marg = 0; e.nfr = []; e.nfrS = H.series(); e.flow = []; e.cand = []; e.clq = new Set();
     const c = H.camOf(e.sim.p); e.tc = [{ ...c }, { ...c }]; e.x = [c.x, c.y, c.th]; e.vel = [0, 0]; e.bias = [0, 0, 0]; e.trueBias = [p.bg * D * (e.r() < 0.5 ? -1 : 1), 0.03 * (e.r() - 0.5), 0.03 * (e.r() - 0.5)]; e.imuBuf = []; e.pathT = [];
     e.cv = [0, 0, 0]; e.since = 0; e.lastZ = []; e.img = null; e.inited = p.cam === 'stereo' || e.vio;
     this.frame(e, this.meas(e, c), true);
   },
   reset(e, c) {
-    const p = e.p; e.resets = (e.resets || 0) + 1; e.reOff = H.rel(c, { x: e.x[0], y: e.x[1], th: e.x[2] }); e.kfs = []; e.lms = []; e.hist = new Map(); e.pend = new Map(); e.prior = null; e.margUpTo = 0; e.lcE = []; e.lastLcKf = -99; e.lost = 0; e.since = 0; e.lastObs = new Set();
+    const p = e.p; e.resets = (e.resets || 0) + 1; e.reOff = H.rel(c, { x: e.x[0], y: e.x[1], th: e.x[2] }); e.kfs = []; e.lms = []; e.hist = new Map(); e.pend = new Map(); e.prior = null; e.margUpTo = 0; e.nfr = []; e.cand = []; e.clq = new Set(); e.lcE = []; e.lastLcKf = -99; e.lost = 0; e.since = 0; e.lastObs = new Set();
     e.inited = p.cam === 'stereo' || e.vio; e.imuBuf = []; e.cv = [0, 0, 0];
   },
   meas(e, c) { // simulated detections: pixel noise, occasional mismatches
@@ -141,7 +141,10 @@ H.eng('vslam', {
     else e.x = [e.x[0] + e.cv[0], e.x[1] + e.cv[1], e.x[2] + e.cv[2]];
     if (!e.inited) { const q = H.oplus(c, e.reOff || { x: 0, y: 0, th: 0 }); e.x = [q.x, q.y, q.th]; } // two-view initialisation stand-in (sets the monocular scale)
     if (e.lost > 15) this.reset(e, c); // tracking lost for 1.5 s: start a new map from the current estimate
-    const prev = e.x.slice(); this.frame(e, this.meas(e, c), false);
+    const prev = e.x.slice(), was = e.inited; this.frame(e, this.meas(e, c), false);
+    // monocular plausibility check: a step no robot could drive means the scale or the pose has broken, so count the frame as lost instead of running away
+    if (was && !e.b && !e.vio && !e.jump) { const vm = 1.6 * p.speed * dt + 0.02, wm = 1.6 * p.wmax * dt + 0.05, q = e.x0; if (q && (hypot(e.x[0] - q[0], e.x[1] - q[1]) > vm || abs(wrap(e.x[2] - q[2])) > wm)) { e.x = q.slice(); e.cv = [0, 0, 0]; if (e.kfs.length) e.kfs.at(-1).x = q.slice(); e.lost = max(e.lost + 1, 6); prev[0] = q[0]; prev[1] = q[1]; prev[2] = q[2]; } }
+    e.x0 = e.x.slice();
     if (!e.vio && !e.jump) e.cv = [e.x[0] - prev[0] + e.cv[0], e.x[1] - prev[1] + e.cv[1], e.x[2] - prev[2] + e.cv[2]]; e.jump = false; // a loop-closure correction is not motion
     e.ms = 0.85 * e.ms + 0.15 * (performance.now() - t0);
     e.err.push(hypot(e.x[0] - c.x, e.x[1] - c.y), abs(wrap(e.x[2] - c.th)) / D); e.pathT.push([e.x[0], e.x[1]]); if (e.pathT.length > 1500) e.pathT.shift(); if (e.lcFlash) e.lcFlash--;
@@ -171,12 +174,14 @@ H.eng('vslam', {
     const last = e.kfs.at(-1); e.since++;
     const need = first || !last || e.since >= (M.map === 'vo' && p.ref === 'frame' ? 1 : p.kfn) || hypot(e.x[0] - last.x[0], e.x[1] - last.x[1]) > p.kfd || abs(wrap(e.x[2] - last.x[2])) > p.kfa * D || e.tracked < max(8, 0.6 * last.ntr);
     if (need) this.keyframe(e, Z, first);
+    if (M.nfr) { const pu = e.pu || new Map(); e.flow = Z.filter(z => z.lm && pu.has(z.fid)).map(z => [pu.get(z.fid), z.u]); e.pu = new Map(Z.map(z => [z.fid, z.u])); }
     e.lastObs = new Set(Z.filter(z => z.lm).map(z => z.lm.id)); // tracks that continue into the next frame (KLT)
   },
   keyframe(e, Z, first) {
     const p = e.p, f = e.f, n = e.n, b = e.b, M = e.M, t0 = performance.now();
     const kf = { i: e.kfs.length, x: e.x.slice(), v: e.vel.slice(), obs: new Map(), ntr: e.tracked, imu: null, t: e.sim.t, tru: { ...H.camOf(e.sim.p) } };
     if (e.vio && e.kfs.length) { e.kfs.at(-1).imu = e.imuBuf; } e.imuBuf = [];
+    if (M.pcm) { const q = e.kfs.at(-1), P = a => ({ x: a[0], y: a[1], th: a[2] }); kf.od = q ? H.oplus(q.od, H.rel(P(q.x), P(kf.x))) : P(kf.x); }
     e.kfs.push(kf); e.since = 0;
     if (M.map === 'vo' && b) for (const z of Z) { if (z.lm) z.lm.dead = true; z.lm = null; } // stereo VO: fresh 3D points from every keyframe's stereo pair
     // VO keeps no map: every 50 keyframes, drop observations of keyframes behind the window and replace landmarks
@@ -194,6 +199,8 @@ H.eng('vslam', {
     if (!e.inited && e.lms.length >= 10) e.inited = true;
     if (!e.inited && e.kfs.length > 1) { /* still initialising: keep the true pose until enough points are triangulated */ }
     // place recognition and loop closure
+    if (M.pcm && p.lc && kf.i > 30 && e.r() < 0.25 * p.lcw) { // a look-alike place proposes a wrong loop: plausible relative pose, wrong old keyframe
+      for (let k = 0; k < 20; k++) { const a = e.r.int(kf.i - 25), A = e.kfs[a].tru; if (hypot(A.x - kf.tru.x, A.y - kf.tru.y) < 1) continue; this.pcm(e, a, kf.i, { x: e.r.n(0.2), y: e.r.n(0.2), th: e.r.n(0.3) }, false); break; } }
     if (M.lc && p.lc && e.kfs.length > 30) this.loop(e, kf);
     // local (or global) bundle adjustment
     if (p.ba && M.map !== 'vo' && (M.map !== 'global' || kf.i % p.baEvery === 0)) this.ba(e);
@@ -259,6 +266,13 @@ H.eng('vslam', {
     S.dense([a0, a1, ab], this.imuRes(k0.imu, e.sim.dt, p));
     if (e.prior && e.prior.k === k0.i) { const P = e.prior; S.dense([a0, ab], xs => this.priorRes(P, xs)); }
     const L = S.lin(), { S: Sm, g } = S.schur(L, 0), N = L.N; // landmarks out; now the old keyframe (first 5 dims)
+    if (e.M.nfr) { // non-linear factor recovery: the relative pose of the two keyframes, with the covariance implied by the IMU, the prior and the landmarks both keyframes see
+      const V = new BA(), v0 = V.cam([...k0.x, ...k0.v]), v1 = V.cam([...k1.x, ...k1.v]), vb = V.cam(e.bias, false, []);
+      for (const [id, z] of k0.obs) { const l = e.lms[id], z1 = k1.obs.get(id); if (l.dead || !z1) continue; const li = V.pt(l.X), st = e.b && !l.far, cm = st ? cam : { f: e.f, n: e.n, b: 0 }; V.vis(v0, li, st ? [z.u, z.ur] : [z.u], cm, 1 / p.px, 2); V.vis(v1, li, st ? [z1.u, z1.ur] : [z1.u], cm, 1 / p.px, 2); }
+      V.dense([v0, v1, vb], this.imuRes(k0.imu, e.sim.dt, p)); if (e.prior && e.prior.k === k0.i) { const P = e.prior; V.dense([v0, vb], xs => this.priorRes(P, xs)); }
+      const Sv = V.schur(V.lin(), 0).S, A = Array.from({ length: N }, (_, i) => Array.from({ length: N }, (_, j) => Sv[i * N + j] + (i === j ? 1e-6 : 0))), Sg = H.L.inv(A), x0 = S.c[a0].x, x1 = S.c[a1].x, z = H.rel({ x: x0[0], y: x0[1], th: x0[2] }, { x: x1[0], y: x1[1], th: x1[2] }), c = cos(x0[2]), s = sin(x0[2]);
+      const J = [new Array(N).fill(0), new Array(N).fill(0), new Array(N).fill(0)]; J[0][0] = -c; J[0][1] = -s; J[0][2] = z.y; J[1][0] = s; J[1][1] = -c; J[1][2] = -z.x; J[2][2] = -1; J[0][5] = c; J[0][6] = s; J[1][5] = -s; J[1][6] = c; J[2][7] = 1;
+      const Cz = H.L.mul(H.L.mul(J, Sg), H.L.T(J)); e.nfr.push({ a: k0.i, b: k1.i, s: sqrt(max(0, (Cz[0][0] + Cz[1][1]) / 2)) }); if (e.nfr.length > 300) e.nfr.shift(); e.nfrS.push(1000 * e.nfr.at(-1).s); }
     const m = 5, r = N - m, Amm = [], Hs = new Float64Array(r * r), bs = new Float64Array(r);
     for (let i = 0; i < m; i++) { Amm.push([]); for (let j = 0; j < m; j++) Amm[i].push(Sm[i * N + j] + (i === j ? 1e-9 : 0)); }
     const Ai = H.L.inv(Amm);
@@ -284,6 +298,7 @@ H.eng('vslam', {
     const rv = poseOnly([ap.x, ap.y, ap.th], MM, e.f, e.n, e.b, 3 * p.px + 1); if (!rv.ok || rv.inl < max(p.lcn, 0.7 * MM.length) || hypot(rv.x[0] - x0[0], rv.x[1] - x0[1]) > 0.6 || abs(wrap(rv.x[2] - x0[2])) > 15 * D) { e.lcRej = (e.lcRej || 0) + 1; return; }
     const corrPose = { x: rv.x[0], y: rv.x[1], th: rv.x[2] };
     const kOld = [...ko].sort((a, c) => c[1] - a[1])[0][0], old = K.map(k => k.x.slice());
+    if (e.M.pcm) { const o = K[kOld].x; if (!this.pcm(e, kOld, kf.i, H.rel({ x: o[0], y: o[1], th: o[2] }, corrPose), true)) { e.lastLcKf = kf.i - 5; return; } }
     if (mono && abs(T.s - 1) > 0.01) { // monocular scale drift: spread the scale correction along the loop (a stand-in for ORB-SLAM's Sim(3) graph)
       const lr = this.lmRel(e), rels = []; for (let i = kOld + 1; i < K.length; i++) rels.push(H.rel({ x: K[i - 1].x[0], y: K[i - 1].x[1], th: K[i - 1].x[2] }, { x: K[i].x[0], y: K[i].x[1], th: K[i].x[2] }));
       let P0 = { x: K[kOld].x[0], y: K[kOld].x[1], th: K[kOld].x[2] }; const sc = i => i > kOld ? 1 + (T.s - 1) * (i - kOld) / (K.length - 1 - kOld) : 1;
@@ -306,6 +321,15 @@ H.eng('vslam', {
     if (e.prior) { const k = K[e.prior.k], P = e.prior, d = wrap(k.x[2] - P.x0[2]), c = cos(d), s2 = sin(d); P.x0 = [k.x[0], k.x[1], k.x[2], c * P.x0[3] - s2 * P.x0[4], s2 * P.x0[3] + c * P.x0[4], ...P.x0.slice(5)]; } // re-anchor the VIO prior in the corrected frame
     e.lastLcKf = kf.i; e.jump = true; e.lc++; e.lcFlash = 60; e.lcPair = [kOld, kf.i]; void old;
   },
+  // pairwise consistency maximisation (PCM): two loops agree if going round them through the odometry comes back to the start.
+  // Only the largest set of mutually consistent loops is trusted, and only once at least two agree.
+  pcm(e, a, b, z, ok) {
+    const K = e.kfs, inv = q => H.rel(q, { x: 0, y: 0, th: 0 }), C = e.cand; C.push({ a, b, z, ok, adj: new Set() }); if (C.length > 40) { C.shift(); for (const q of C) q.adj = new Set([...q.adj].map(i => i - 1).filter(i => i >= 0)); }
+    const n = C.length - 1, I = C[n];
+    for (let i = 0; i < n; i++) { const J = C[i], r = H.oplus(H.oplus(H.oplus(I.z, H.rel(K[b].od, K[J.b].od)), inv(J.z)), H.rel(K[J.a].od, K[a].od)), len = abs(b - J.b) + abs(a - J.a); if (hypot(r.x, r.y) < 0.15 + 0.004 * len && abs(wrap(r.th)) < (4 + 0.05 * len) * D) { I.adj.add(i); J.adj.add(n); } }
+    let best = [], cnt = 0; const grow = (R, P) => { if (++cnt > 4000) return; if (R.length > best.length) best = R; if (R.length + P.length <= best.length) return; for (let i = 0; i < P.length; i++) grow([...R, P[i]], P.slice(i + 1).filter(j => C[P[i]].adj.has(j))); };
+    grow([], C.map((_, i) => i).sort((x, y) => C[y].adj.size - C[x].adj.size)); e.clq = new Set(best.length > 1 ? best.map(i => C[i]) : []); return e.clq.has(I);
+  },
   lmRel(e) { return e.lms.map(l => { if (l.dead) return null; const k = e.kfs[l.kf0]; return { k: l.kf0, q: H.itf({ x: k.x[0], y: k.x[1], th: k.x[2] }, l.X[0], l.X[1]) }; }); },
   lmApply(e, R, sc) { R.forEach((r, i) => { if (!r) return; const k = e.kfs[r.k], s = sc(r.k); e.lms[i].X = H.tf({ x: k.x[0], y: k.x[1], th: k.x[2] }, r.q[0] * s, r.q[1] * s); }); },
   draw(e, g) {
@@ -318,6 +342,8 @@ H.eng('vslam', {
     H.dPath(g, v, e.sim.traj.slice(-800).map(q => H.camOf(q)), g.c.a('ink', 0.3), 1.2);
     H.dPath(g, v, e.pathT.map(q => ({ x: q[0], y: q[1] })), g.c.a('acc', 0.5), 1.3);
     const K = e.kfs.slice(-300); for (const k of K) { c.fillStyle = k.i >= e.kfs.length - p.win ? g.c.blue : g.c.a('blue', 0.35); c.fillRect(v.X(k.x[0]) - 2, v.Y(k.x[1]) - 2, 4, 4); }
+    if (e.M.nfr) for (const F of e.nfr) { const A = e.kfs[F.a], B = e.kfs[F.b]; if (!A || !B) continue; const x0 = v.X(A.x[0]), y0 = v.Y(A.x[1]), x1 = v.X(B.x[0]), y1 = v.Y(B.x[1]); H.mLine(g, x0, y0, x1, y1, g.c.a('plum', 0.7), 1.4); c.fillStyle = g.c.plum; c.fillRect((x0 + x1) / 2 - 3, (y0 + y1) / 2 - 3, 6, 6); }
+    if (e.M.pcm) for (const q of e.cand) { const A = e.kfs[q.a], B = e.kfs[q.b], ok = e.clq.has(q); if (A && B) H.mLine(g, v.X(A.x[0]), v.Y(A.x[1]), v.X(B.x[0]), v.Y(B.x[1]), ok ? g.c.a('plum', 0.9) : g.c.a('red', 0.4), ok ? 2.2 : 1.2, ok ? null : [4, 4]); }
     if (e.lcFlash && e.lcPair) { const [a, b2] = e.lcPair, A = e.kfs[a], B = e.kfs[b2]; if (A && B) { c.save(); c.strokeStyle = g.c.a('plum', min(1, e.lcFlash / 30)); c.lineWidth = 3; c.setLineDash([5, 4]); c.beginPath(); c.moveTo(v.X(A.x[0]), v.Y(A.x[1])); c.lineTo(v.X(B.x[0]), v.Y(B.x[1])); c.stroke(); c.restore(); } }
     const est = { x: e.x[0], y: e.x[1], th: e.x[2] }; H.fov(g, v, est, p.fov * D, 1.2, 'acc');
     c.save(); c.strokeStyle = g.c.a('blue', 0.35); c.lineWidth = 1; for (const z of e.img || []) if (z.lm) { c.beginPath(); c.moveTo(v.X(est.x), v.Y(est.y)); c.lineTo(v.X(z.lm.X[0]), v.Y(z.lm.X[1])); c.stroke(); } c.restore();
@@ -325,20 +351,23 @@ H.eng('vslam', {
     // the camera image with detections: tracked (orange), new (blue), mismatches (red)
     const ir = { x: m.x + 10, y: m.y + m.h - ih - 4, w: m.w - 20, h: ih * 0.55 }, cam = H.cam(w, H.camOf(e.sim.p), { n: 160, fov: p.fov * D, maxR: 12 }); H.strip(g, ir, cam.I);
     for (const z of e.img || []) { const x = ir.x + ir.w * z.u / e.n; c.fillStyle = z.bad ? g.c.red : z.lm ? g.c.acc : g.c.blue; c.fillRect(x - 1.5, ir.y + ir.h + 2, 3, ih * 0.3); }
-    H.text(g, 'Camera image and detections', ir.x, ir.y - 4, { sz: 12, col: g.c.mut });
+    if (e.M.nfr) e.flow.forEach(([a, b2], i) => { const x0 = ir.x + ir.w * a / e.n, x1 = ir.x + ir.w * b2 / e.n, y = ir.y + ir.h * (0.2 + 0.2 * (i % 4)); H.mLine(g, x0, y, x1, y, g.c.acc, 2); });
+    H.text(g, e.M.nfr ? 'Camera image, optical flow of each patch (orange) and detections' : 'Camera image and detections', ir.x, ir.y - 4, { sz: 12, col: g.c.mut });
     const rr = H.rows(s, 2);
     H.plot(g, rr[0], [{ d: e.err.e.d.map(x => x * 100), c: 'acc' }], { title: 'Position error (cm)', lo: 0 });
-    if (e.vio) H.plot(g, rr[1], [{ d: e.bgS.d, c: 'acc', l: 'estimate' }, { d: e.bgS.d.map(() => e.trueBias[0] / D), c: 'mut', l: 'true', dash: [4, 3] }], { title: 'Gyro bias (°/s)', lab: true });
+    if (e.M.nfr) H.plot(g, rr[1], [{ d: e.nfrS.d, c: 'plum' }], { title: 'Recovered factor σ (mm)', lo: 0 });
+    else if (e.M.pcm) { const C = e.cand, n = max(C.length, 6); const hb = H.heat(g, rr[1], n, n, (i, j) => i >= C.length || j >= C.length ? null : i === j ? 1 : C[i].adj.has(j) ? 0.75 : 0.06, { title: 'Loop pairs that agree', col: 'plum' }); c.lineWidth = 1.6; for (let i = 0; i < C.length; i++) { c.strokeStyle = e.clq.has(C[i]) ? g.c.plum : g.c.red; c.strokeRect(hb.ox + i * hb.cs + 1, hb.oy + i * hb.cs + 1, max(1, hb.cs - 2), max(1, hb.cs - 2)); } }
+    else if (e.vio) H.plot(g, rr[1], [{ d: e.bgS.d, c: 'acc', l: 'estimate' }, { d: e.bgS.d.map(() => e.trueBias[0] / D), c: 'mut', l: 'true', dash: [4, 3] }], { title: 'Gyro bias (°/s)', lab: true });
     else if (!e.b) H.plot(g, rr[1], [{ d: e.scale.d, c: 'blue' }, { d: e.scale.d.map(() => 1), c: 'mut', dash: [4, 3] }], { title: 'Scale (estimated / true distance)' });
     else if (e.M.map === 'global') H.plot(g, rr[1], [{ d: e.baT.d, c: 'blue' }], { title: 'Keyframe processing time (ms)', lo: 0 });
     else H.plot(g, rr[1], [{ d: e.trk.d, c: 'blue' }], { title: 'Tracked features', lo: 0 });
   },
   stats(e) {
     const o = [['Position error', ((e.err.e.d.at(-1) || 0) * 100).toFixed(1) + ' cm'], ['Heading error', (e.err.th.d.at(-1) || 0).toFixed(2) + '°'], ['Keyframes / landmarks', `${e.kfs.length} / ${e.lms.filter(l => !l.dead).length}`], ['Tracked features', e.tracked + (e.lost > 2 ? ' (lost)' : '') + (e.resets ? ` · ${e.resets} reset${e.resets > 1 ? 's' : ''}` : '')]];
-    if (e.M.lc && e.p.lc) o.push(['Loop closures', e.lc]); else if (!e.b && !e.vio) o.push(['Scale', H.fmt(e.scale.d.at(-1) || 1)]); else o.push(['Keyframe time', (e.baT.d.at(-1) || 0).toFixed(1) + ' ms']);
+    if (e.M.pcm && e.p.lc) o.push(['Loops kept / rejected', `${e.clq.size} / ${e.cand.length - e.clq.size}`]); else if (e.M.lc && e.p.lc) o.push(['Loop closures', e.lc]); else if (!e.b && !e.vio) o.push(['Scale', H.fmt(e.scale.d.at(-1) || 1)]); else o.push(['Keyframe time', (e.baT.d.at(-1) || 0).toFixed(1) + ' ms']);
     return o;
   },
-  leg: e => [['ink', 'True camera path'], ['acc', 'Estimate and local map'], ['blue', 'Keyframes (window solid)', 's'], ['mut', 'Older landmarks', 's'], ...(e && e.M && e.M.mesh ? [['teal', 'Mesh']] : [])],
+  leg: e => [['ink', 'True camera path'], ['acc', 'Estimate and local map'], ['blue', 'Keyframes (window solid)', 's'], ['mut', 'Older landmarks', 's'], ...(e && e.M && e.M.mesh ? [['teal', 'Mesh'], ['plum', 'Loops kept by PCM'], ['red', 'Loops rejected by PCM', 'd']] : []), ...(e && e.M && e.M.nfr ? [['plum', 'Relative-pose factors recovered from marginalised keyframes', 's']] : [])],
   click(e, x, y) { e.sim.goal(x, y); },
 });
 })();
@@ -449,10 +478,13 @@ H.eng('msckf', {
     const W = p.patch, SC = [0.8, 0.89, 1, 1.12, 1.25], cost = (k, u, sc) => { let ssd = 0; for (let j = -W; j <= W; j++) ssd += (at(u + j * sc) - e.F[k].patch[j + W]) ** 2; return ssd; },
       align = (k, u0, rng) => { let best = null; for (const sc of SC) for (let du = -rng; du <= rng; du += 0.5) { const u = u0 + du; if (u < W * 1.3 + 2 || u > n - W * 1.3 - 2) continue; const c2 = cost(k, u, sc); if (!best || c2 < best.ssd) best = { u, ssd: c2, sc }; } /* search offset and 1D scale (the patch warp) */
         if (best) { const a = cost(k, best.u - 0.5, best.sc), b2 = cost(k, best.u + 0.5, best.sc), den = a - 2 * best.ssd + b2; if (den > 1e-12) best.u += 0.25 * (a - b2) / den; } return best; };
+    // iterated EKF update: every iteration starts again from the prior (X0, P0) and only the linearisation point moves, so the image counts once
+    const X0 = e.X.slice(), P0 = e.P.map(r => r.slice());
     for (let it = 0; it < p.its; it++) {
       const rows = [], res = [], Nn = e.X.length; e.used = 0;
-      for (let k = 0; k < e.F.length; k++) { const o = 8 + 2 * k, mu = e.X[o]; if (abs(mu) > p.fov * D / 2 - 0.02) continue; const up = f * tan(mu) + n / 2, J = f / cos(mu) ** 2, su = J * sqrt(max(0, e.P[o][o])), R = (p.px + (p.ra ?? 1)) ** 2, m = p.oracle ? (() => { const q = H.proj(c, e.F[k].WX[0], e.F[k].WX[1], n, f); return q === null ? null : { u: q, ssd: 0 }; })() : align(k, up, min(10, max(2, ceil(3 * su + 1)))); if (!m || !(m.ssd <= 0.02 * (2 * W + 1)) || (m.u - up) ** 2 > (p.gk ?? 9) * (su * su + R)) { e.F[k].miss++; continue; } /* photometric and innovation (Mahalanobis) outlier tests */ if (p.dbg && it === 0) { const q = H.proj(c, e.F[k].WX[0], e.F[k].WX[1], n, f); if (q !== null) (e.alerr || (e.alerr = [])).push([m.u - q, e.fr - e.F[k].born, up - q]); } const h = new Array(Nn).fill(0); h[o] = J; rows.push(h); res.push(m.u - up); e.F[k].miss = 0; e.used++; }
-      if (!rows.length) break; this.update(e, rows, res, (p.px + (p.ra ?? 1)) ** 2);
+      for (let k = 0; k < e.F.length; k++) { const o = 8 + 2 * k, mu = e.X[o]; if (abs(mu) > p.fov * D / 2 - 0.02) continue; const up = f * tan(mu) + n / 2, J = f / cos(mu) ** 2, su = J * sqrt(max(0, P0[o][o])), R = (p.px + (p.ra ?? 1)) ** 2, m = p.oracle ? (() => { const q = H.proj(c, e.F[k].WX[0], e.F[k].WX[1], n, f); return q === null ? null : { u: q, ssd: 0 }; })() : align(k, up, min(10, max(2, ceil(3 * su + 1)))); if (!m || !(m.ssd <= 0.02 * (2 * W + 1)) || (m.u - up) ** 2 > (p.gk ?? 9) * (su * su + R)) { if (!it) e.F[k].miss++; continue; } /* photometric and innovation (Mahalanobis) outlier tests */ if (p.dbg && it === 0) { const q = H.proj(c, e.F[k].WX[0], e.F[k].WX[1], n, f); if (q !== null) (e.alerr || (e.alerr = [])).push([m.u - q, e.fr - e.F[k].born, up - q]); } const h = new Array(Nn).fill(0); h[o] = J; rows.push(h); res.push(m.u - up + J * (mu - X0[o])); e.F[k].miss = 0; e.used++; }
+      if (!rows.length) break; const Xi = e.X; e.X = X0.slice(); e.P = P0.map(r => r.slice()); this.update(e, rows, res, (p.px + (p.ra ?? 1)) ** 2);
+      if (e.X.every((x, i) => abs(x - Xi[i]) < 1e-5)) break;
     }
     // 3. drop lost features, add new ones on strong texture where the image has none
     for (let k = e.F.length - 1; k >= 0; k--) { const o = 8 + 2 * k, mu = e.X[o], rho = e.X[o + 1]; if (e.F[k].miss > 3 || abs(mu) > p.fov * D / 2 || rho < 0.1 || rho > 8) { e.X.splice(o, 2); e.P.splice(o, 2); for (const r of e.P) r.splice(o, 2); e.F.splice(k, 1); } }

@@ -260,9 +260,11 @@ H.eng('dust3r', {
   },
   step(e) {
     const p = e.p, u = e.sim.step(); e.dist += abs(u.v) * u.dt; if (e.t % 2) return;
-    const K = e.K.at(-1), C = { ...e.sim.p }, n1 = this.net(e, K.Pt, C), n2 = this.net(e, C, K.Pt), wt = (a, b) => p.conf ? (a >= p.cthr && b >= p.cthr ? a * b : 0) : 1;
-    const a1 = [], b1 = [], w1 = [], a2 = [], b2 = [], w2 = []; let nu = 0, no = 0;
-    for (let i = 0; i < p.npx; i++) { if (n2.XA[i] && n1.XB[i]) { const ww = wt(n2.cA[i], n1.cB[i]); a1.push(n2.XA[i]); b1.push(n1.XB[i]); w1.push(ww); if (ww > 0) { nu++; if (n2.bA[i] || n1.bB[i]) no++; } } if (n1.XA[i] && K.W[i]) { a2.push(n1.XA[i]); b2.push(K.W[i]); w2.push(wt(n1.cA[i], K.c[i])); } }
+    const K = e.K.at(-1), C = { ...e.sim.p }, n1 = this.net(e, K.Pt, C), n2 = this.net(e, C, K.Pt), wt = (a, b) => p.conf ? (a >= p.cthr && b >= p.cthr ? a * b : 0) : 1, few = (c, w) => { // too few confident points: fall back on the 12 most confident ones instead of losing track
+      if (!p.conf || w.filter(x => x > 0).length >= 12) return false; c.map((x, i) => [x, i]).sort((x, y) => y[0] - x[0]).slice(0, 12).forEach(([x, i]) => { w[i] = x; }); return true; };
+    const a1 = [], b1 = [], w1 = [], c1 = [], a2 = [], b2 = [], w2 = [], c2 = []; let nu = 0, no = 0;
+    for (let i = 0; i < p.npx; i++) { if (n2.XA[i] && n1.XB[i]) { const ww = wt(n2.cA[i], n1.cB[i]); a1.push(n2.XA[i]); b1.push(n1.XB[i]); w1.push(ww); c1.push(n2.cA[i] * n1.cB[i]); if (ww > 0) { nu++; if (n2.bA[i] || n1.bB[i]) no++; } } if (n1.XA[i] && K.W[i]) { a2.push(n1.XA[i]); b2.push(K.W[i]); w2.push(wt(n1.cA[i], K.c[i])); c2.push(n1.cA[i] * K.c[i]); } }
+    const f1 = few(c1, w1), f2 = few(c2, w2); e.weak = f1 || f2;
     e.used = nu; e.nout = no;
     const Ta = this.align(a1, b1, w1, p.scale === 'sim'), Tb = this.align(a2, b2, w2, p.scale === 'sim'), cb = cos(Tb.th), sb = sin(Tb.th), toW = q => [Tb.s * (cb * q[0] - sb * q[1]) + Tb.tx, Tb.s * (sb * q[0] + cb * q[1]) + Tb.ty];
     const prev = e.est, [X, Y] = toW([Ta.tx, Ta.ty]); e.est = { x: X, y: Y, th: H.wrap(Tb.th + Ta.th) }; e.edist += hypot(e.est.x - prev.x, e.est.y - prev.y);
@@ -284,7 +286,7 @@ H.eng('dust3r', {
       P(n1.XA, n1.cA, 'blue'); P(n1.XB, n1.cB, 'acc'); c.fillStyle = g.c.ink; c.beginPath(); c.moveTo(ox, oy); c.lineTo(ox - 6, oy - 5); c.lineTo(ox - 6, oy + 5); c.fill(); }
     H.plot(g, rr[1], [{ d: e.err.e.d, c: 'acc' }], { title: 'Position error (m)', lo: 0 }); H.plot(g, rr[2], [{ d: e.scl.d, c: 'plum' }, { d: e.scl.d.map(() => 1), c: 'mut', dash: [4, 4] }], { title: 'Estimated ÷ true distance travelled (scale)', lo: 0.5, hi: 1.5 });
   },
-  stats(e) { const er = e.err.e.d.at(-1) ?? 0; return [['Keyframes', e.K.length], ['Pixels used', e.used], ['Outliers among them', e.nout], ['Position error', er < 1 ? (er * 100).toFixed(0) + ' cm' : er.toFixed(2) + ' m'], ['Scale', (e.scl.d.at(-1) ?? 1).toFixed(3)]]; },
+  stats(e) { const er = e.err.e.d.at(-1) ?? 0; return [['Keyframes', e.K.length], ['Pixels used', e.used + (e.weak ? ' (too few: best 12)' : '')], ['Outliers among them', e.nout], ['Position error', er < 1 ? (er * 100).toFixed(0) + ' cm' : er.toFixed(2) + ' m'], ['Scale', (e.scl.d.at(-1) ?? 1).toFixed(3)]]; },
   leg: [['blue', 'Fused keyframe points (confident)', 's'], ['red', 'Low confidence', 's'], ['acc', 'Estimated path; current frame’s pointmap'], ['plum', 'Keyframes'], ['ink', 'True path']],
 });
 })();

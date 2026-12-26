@@ -20,13 +20,7 @@ class Explorer {
     return { z, a, maxR: range };
   }
   sense(p, sc) {
-    const G = this.G, d = G.d, mr = sc.maxR, fr = k => { const v = d[k] - 0.45; d[k] = v < -3 ? -3 : v; };
-    for (let i = 0; i < sc.z.length; i++) {
-      const z = sc.z[i], hit = z < mr, a = p.th + sc.a[i], c = cos(a), s = sin(a), rf = hit ? max(0, z - 0.08) : mr;
-      G.trace(p.x, p.y, p.x + rf * c, p.y + rf * s, fr);
-      if (hit) { const k = G.idx(p.x + z * c, p.y + z * s); if (k >= 0) { const v = d[k] + 0.9; d[k] = v > 3 ? 3 : v; } }
-    }
-    G.ver++;
+    this.G.insert(p, sc, -0.45, 0.9, -3, 3); // at most one update per cell per scan, and a hit wins over a pass-through, so walls stay solid
   }
   clear() {
     const G = this.G; if (this.cver !== G.ver) {
@@ -115,7 +109,7 @@ H.eng('explore', {
   P: { cols: 9, rows: 6, braid: 0.3, mode: 'frontier', range: 2.5, minf: 0.5, gw: 0, rate: 1, lambda: 0.25, ncand: 30, policy: 'active', sthr: 0.2, an: 1, detour: 8, nr: 3, coord: 'burgard', beta: 0.1, speed: 0.6 },
   init(e) {
     const p = e.p, w = e.w, X = e.X = new Explorer(w, { minN: max(1, Math.round(p.minf / 0.1)) }), n = p.mode === 'multi' ? p.nr : 1;
-    e.Xe = p.mode === 'active' ? new Explorer(w) : null; e.sim = null; e.done = false; e.tDone = 0; e.t90 = 0; e.lc = 0; e.lcs = []; e.fr = []; e.cands = []; e.disc = []; e.planMs = 0; e.nextPlan = 0; e.wait = 0; e.ate = 0; e.bestG = NaN;
+    e.Xe = p.mode === 'active' ? new Explorer(w) : null; e.sim = null; e.done = false; e.cap = false; e.tDone = 0; e.t90 = 0; e.lc = 0; e.lcs = []; e.fr = []; e.cands = []; e.disc = []; e.planMs = 0; e.nextPlan = 0; e.wait = 0; e.ate = 0; e.bestG = NaN;
     if (CUR[p.mode] && CUR[p.mode].length > 3) LAST[p.mode] = CUR[p.mode]; e.cov = CUR[p.mode] = []; e.aux = []; e.aux2 = [];
     e.mask = new Uint8Array(X.N); e.seen = new Uint8Array(X.N); e.nfree = 0; e.nseen = 0;
     for (let k = 0; k < X.N; k++) { const x = X.cx(k), y = X.cy(k); if (w.inside(x, y) && w.dist(x, y) > 0.08) { e.mask[k] = 1; e.nfree++; } }
@@ -148,7 +142,7 @@ H.eng('explore', {
     if (t % 4 === 0 || arrived) { this.senseAll(e); if (p.mode === 'active') this.loops(e, e.R[0], t); }
     if (t >= e.nextPlan || arrived || this.stuck(e, t)) this.replan(e, t);
     if (t % 10 === 0) this.sample(e, t);
-    if (t >= 6000 && !e.done) this.finish(e, t);
+    if (t >= 6000 && !e.done) { this.finish(e, t); e.cap = true; }
   },
   ctrl(e, R) {
     const Pe = R.sim.p; if (R.rec > 0) { R.rec--; return { v: -0.15, w: 1.2 }; }
@@ -283,7 +277,7 @@ H.eng('explore', {
       if (act) { H.dEll(g, v, R.pe.x, R.pe.y, R.S[0], R.S[1], R.S[3], g.c.acc, 2, g.c.a('acc', 0.1), 1.5); H.dRobot(g, v, R.sim.p, g.c.ink, 0.15); H.dRobot(g, v, R.pe, g.c.acc, 0.12, { fill: 'transparent', lw: 2.5 }); }
       else H.dRobot(g, v, R.sim.p, g.c[col], 0.15);
     }
-    if (e.done) { const msg = `Exploration finished after ${(e.tDone / 10).toFixed(0)} s`, x = m.x + m.w / 2; H.font(g, 13, 600); const tw = c.measureText(msg).width + 20; c.fillStyle = g.c.a('panel', 0.92); c.fillRect(x - tw / 2, m.y + 8, tw, 26); H.text(g, msg, x, m.y + 26, { sz: 13, w: 600, al: 'center' }); }
+    if (e.done) { const msg = e.cap ? `Stopped at the ${(e.tDone / 10).toFixed(0)} s limit, not finished` : `Exploration finished after ${(e.tDone / 10).toFixed(0)} s`, x = m.x + m.w / 2; H.font(g, 13, 600); const tw = c.measureText(msg).width + 20; c.fillStyle = g.c.a('panel', 0.92); c.fillRect(x - tw / 2, m.y + 8, tw, 26); H.text(g, msg, x, m.y + 26, { sz: 13, w: 600, al: 'center' }); }
     const rr = H.rows(s, 2), last = LAST[p.mode], n = max(60, e.cov.length, last ? last.length : 0), pad = d => d.length >= n ? d : d.concat(new Array(n - d.length).fill(NaN));
     const ser = []; if (last) ser.push({ d: pad(last), c: 'mut', dash: [4, 3], l: 'Previous run' }); ser.push({ d: pad(e.cov), c: 'acc', w: 2, l: 'This run' });
     H.plot(g, rr[0], ser, { title: `Explored (%) over ${n} s`, lo: 0, hi: 100, n, lab: !!last });
