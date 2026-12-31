@@ -67,3 +67,7 @@ js/app.js           Navigation, page rendering, the sandbox and controls
 
 - The simulations are simplified, 2D teaching models. They show how each method behaves and how its parameters trade off, but they are not reference implementations.
 - Results vary from maze to maze. Use **New maze** or change the seed to see the spread.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
